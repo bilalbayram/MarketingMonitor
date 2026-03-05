@@ -1,8 +1,8 @@
 {
-	"name": "electrobun-notes-app",
-	"version": "1.0.0",
+	"name": "power-broker",
+	"version": "0.1.0",
 	"type": "module",
-	"description": "Electrobun notes app with file system access and RPC",
+	"description": "Power Broker: Native desktop GUI for meta-marketing-cli",
 	"scripts": {
 		"start": "electrobun dev",
 		"dev": "electrobun dev --watch",

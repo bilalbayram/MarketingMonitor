@@ -2,9 +2,9 @@ import type { ElectrobunConfig } from "electrobun";
 
 export default {
 	app: {
-		name: "notes-app",
-		identifier: "notesapp.electrobun.dev",
-		version: "0.0.1",
+		name: "power-broker",
+		identifier: "dev.powerbroker.meta",
+		version: "0.1.0",
 	},
 	build: {
 		bun: {
