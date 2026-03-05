@@ -16,6 +16,10 @@ import { isSuccess, getErrorMessage } from "./components/result-normalizers";
 import { updateStatusProfile, updateStatusCliVersion, updateStatusFromResult, clearStatus } from "./components/status-bar";
 import { showToast } from "./components/toast";
 import { showInputModal } from "./components/modal";
+import { renderAuthPanel } from "./panels/auth";
+import { renderApiPanel } from "./panels/api";
+import { renderCampaignsPanel } from "./panels/campaigns";
+import { renderInsightsPanel } from "./panels/insights";
 
 // ── RPC Types (webview side) ─────────────────────────────
 
@@ -127,6 +131,45 @@ function renderWelcomeGrid() {
   }
 }
 
+// ── Panel Execute (shared by specialized panels) ─────────
+
+async function panelExecute(request: CommandRequest): Promise<CommandResult> {
+  lastRequest = request;
+  const route = ROUTES.find((r) =>
+    JSON.stringify(r.commandPath) === JSON.stringify(request.commandPath)
+  );
+  const stream = route?.supportsStreaming && request.flags?.["stream"] === true;
+
+  const result = await electrobun.rpc!.request.executeCommand({ request, stream });
+  lastResult = result;
+  updateStatusFromResult(result);
+
+  if (isSuccess(result)) {
+    showToast(`${request.commandPath.join(" ")} completed`, "success");
+  } else {
+    showToast(`Error: ${getErrorMessage(result) || "Command failed"}`, "error");
+  }
+
+  return result;
+}
+
+async function panelExport(data: string, format: string, name: string): Promise<void> {
+  try {
+    await electrobun.rpc!.request.exportResults({ data, format, name });
+    showToast(`Exported ${name}.${format}`, "success");
+  } catch (err: any) {
+    showToast(`Export failed: ${err.message}`, "error");
+  }
+}
+
+// Specialized panel registry
+const SPECIALIZED_PANELS: Record<string, (container: HTMLElement) => void> = {
+  auth: (c) => renderAuthPanel(c, panelExecute),
+  api: (c) => renderApiPanel(c, panelExecute),
+  campaigns: (c) => renderCampaignsPanel(c, panelExecute),
+  insights: (c) => renderInsightsPanel(c, panelExecute, panelExport),
+};
+
 // ── Navigation ───────────────────────────────────────────
 
 function showNavGroup(groupId: string) {
@@ -139,7 +182,14 @@ function showNavGroup(groupId: string) {
   lastResult = null;
 
   updateBreadcrumb(group.label);
-  renderGroupPanel(group, routes);
+
+  // Use specialized panel if available, otherwise generic
+  if (SPECIALIZED_PANELS[groupId]) {
+    mainBody.innerHTML = "";
+    SPECIALIZED_PANELS[groupId](mainBody);
+  } else {
+    renderGroupPanel(group, routes);
+  }
 }
 
 function updateBreadcrumb(label: string, sub?: string) {

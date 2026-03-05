@@ -21,6 +21,19 @@ export function initDB(): Database {
 }
 
 function migrate() {
+  // Check schema version to handle upgrades from older schemas
+  const SCHEMA_VERSION = 2;
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  const versionRow = db.query<{ value: string }, []>(`SELECT value FROM schema_meta WHERE key = 'version'`).get();
+  const currentVersion = versionRow ? parseInt(versionRow.value, 10) : 0;
+
+  if (currentVersion < SCHEMA_VERSION) {
+    // Drop old tables with incompatible schemas and recreate
+    db.exec(`DROP TABLE IF EXISTS command_history`);
+    db.exec(`DROP TABLE IF EXISTS result_cache`);
+    db.exec(`DROP TABLE IF EXISTS saved_queries`);
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS command_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +81,8 @@ function migrate() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '${SCHEMA_VERSION}');
   `);
 }
 
