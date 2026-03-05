@@ -20,6 +20,10 @@ import { renderAuthPanel } from "./panels/auth";
 import { renderApiPanel } from "./panels/api";
 import { renderCampaignsPanel } from "./panels/campaigns";
 import { renderInsightsPanel } from "./panels/insights";
+import { renderAdsetsPanel } from "./panels/adsets";
+import { renderAdsPanel } from "./panels/ads";
+import { renderCreativesPanel } from "./panels/creatives";
+import { renderAudiencesPanel } from "./panels/audiences";
 
 // ── RPC Types (webview side) ─────────────────────────────
 
@@ -168,6 +172,10 @@ const SPECIALIZED_PANELS: Record<string, (container: HTMLElement) => void> = {
   api: (c) => renderApiPanel(c, panelExecute),
   campaigns: (c) => renderCampaignsPanel(c, panelExecute),
   insights: (c) => renderInsightsPanel(c, panelExecute, panelExport),
+  "ad-sets": (c) => renderAdsetsPanel(c, panelExecute),
+  ads: (c) => renderAdsPanel(c, panelExecute),
+  creatives: (c) => renderCreativesPanel(c, panelExecute),
+  audiences: (c) => renderAudiencesPanel(c, panelExecute),
 };
 
 // ── Navigation ───────────────────────────────────────────
