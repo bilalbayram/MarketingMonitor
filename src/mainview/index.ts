@@ -24,6 +24,16 @@ import { renderAdsetsPanel } from "./panels/adsets";
 import { renderAdsPanel } from "./panels/ads";
 import { renderCreativesPanel } from "./panels/creatives";
 import { renderAudiencesPanel } from "./panels/audiences";
+import { renderInstagramPanel } from "./panels/instagram";
+import { renderCatalogsPanel } from "./panels/catalogs";
+import { renderOpsPanel } from "./panels/ops";
+import { renderSmokePanel } from "./panels/smoke";
+import { renderEnterprisePanel } from "./panels/enterprise";
+import { renderSchemaPanel } from "./panels/schema";
+import { renderLintPanel } from "./panels/lint";
+import { renderChangelogPanel } from "./panels/changelog";
+import { renderDoctorPanel } from "./panels/doctor";
+import { renderPluginsPanel } from "./panels/plugins";
 
 // ── RPC Types (webview side) ─────────────────────────────
 
@@ -176,6 +186,16 @@ const SPECIALIZED_PANELS: Record<string, (container: HTMLElement) => void> = {
   ads: (c) => renderAdsPanel(c, panelExecute),
   creatives: (c) => renderCreativesPanel(c, panelExecute),
   audiences: (c) => renderAudiencesPanel(c, panelExecute),
+  instagram: (c) => renderInstagramPanel(c, panelExecute),
+  catalogs: (c) => renderCatalogsPanel(c, panelExecute),
+  ops: (c) => renderOpsPanel(c, panelExecute),
+  smoke: (c) => renderSmokePanel(c, panelExecute),
+  enterprise: (c) => renderEnterprisePanel(c, panelExecute),
+  schema: (c) => renderSchemaPanel(c, panelExecute),
+  lint: (c) => renderLintPanel(c, panelExecute),
+  changelog: (c) => renderChangelogPanel(c, panelExecute),
+  diagnostics: (c) => renderDoctorPanel(c, panelExecute),
+  plugins: (c) => renderPluginsPanel(c, panelExecute),
 };
 
 // ── Navigation ───────────────────────────────────────────
