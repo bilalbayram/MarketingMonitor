@@ -27,6 +27,7 @@ import {
 import { getData } from "./components/result-normalizers";
 import { renderAuthPanel } from "./panels/auth";
 import { renderApiPanel } from "./panels/api";
+import { renderCampaignExplorerPanel, type BreadcrumbSegment } from "./panels/campaign-explorer";
 import { renderCampaignsPanel } from "./panels/campaigns";
 import { renderInsightsPanel } from "./panels/insights";
 import { renderAdsetsPanel } from "./panels/adsets";
@@ -91,6 +92,7 @@ let isExecuting = false;
 let appSettings: AppSettings | null = null;
 let cliAvailable = false;
 let authProfiles: AuthProfileSummary[] = [];
+let cleanupCurrentPanel: (() => void) | null = null;
 
 // DOM refs
 const mainBody = document.getElementById("main-body")!;
@@ -397,6 +399,7 @@ function renderWelcomeGrid() {
 
 async function panelExecute(request: CommandRequest): Promise<CommandResult> {
   const preparedRequest = enrichRequest(request);
+  const silent = Boolean((preparedRequest as CommandRequest & { __silent?: boolean }).__silent);
   lastRequest = preparedRequest;
   const route = ROUTES.find((r) =>
     JSON.stringify(r.commandPath) === JSON.stringify(preparedRequest.commandPath)
@@ -406,6 +409,10 @@ async function panelExecute(request: CommandRequest): Promise<CommandResult> {
   const result = await electrobun.rpc!.request.executeCommand({ request: preparedRequest, stream });
   lastResult = result;
   updateStatusFromResult(result);
+
+  if (silent) {
+    return result;
+  }
 
   if (isSuccess(result)) {
     showToast(`${preparedRequest.commandPath.join(" ")} completed`, "success");
@@ -426,9 +433,15 @@ async function panelExport(data: string, format: string, name: string): Promise<
 }
 
 // Specialized panel registry
-const SPECIALIZED_PANELS: Record<string, (container: HTMLElement) => void> = {
+type SpecializedPanelRenderer = (container: HTMLElement) => void | (() => void);
+
+const SPECIALIZED_PANELS: Record<string, SpecializedPanelRenderer> = {
   auth: (c) => renderAuthPanel(c, panelExecute),
   api: (c) => renderApiPanel(c, panelExecute),
+  "campaign-explorer": (c) =>
+    renderCampaignExplorerPanel(c, panelExecute, {
+      setBreadcrumb: setBreadcrumbSegments,
+    }),
   campaigns: (c) => renderCampaignsPanel(c, panelExecute),
   insights: (c) => renderInsightsPanel(c, panelExecute, panelExport),
   "ad-sets": (c) => renderAdsetsPanel(c, panelExecute),
@@ -468,33 +481,60 @@ function showNavGroup(groupId: string) {
   currentRouteId = routes[0]?.routeId || null;
   lastResult = null;
 
+  cleanupCurrentPanel?.();
+  cleanupCurrentPanel = null;
   updateBreadcrumb(group.label);
 
   // Use specialized panel if available, otherwise generic
   if (SPECIALIZED_PANELS[groupId]) {
     mainBody.innerHTML = "";
-    SPECIALIZED_PANELS[groupId](mainBody);
+    cleanupCurrentPanel = SPECIALIZED_PANELS[groupId](mainBody) ?? null;
   } else {
     renderGroupPanel(group, routes);
   }
 }
 
 function updateBreadcrumb(label: string, sub?: string) {
-  let html = `<span class="breadcrumb-home" style="cursor:pointer">Home</span>`;
-  if (label) html += `<span class="breadcrumb-sep">/</span><span class="breadcrumb-current">${label}</span>`;
-  if (sub) html += `<span class="breadcrumb-sep">/</span><span>${sub}</span>`;
+  const segments: BreadcrumbSegment[] = [];
+  if (label) {
+    segments.push({ label });
+  }
+  if (sub) {
+    segments.push({ label: sub });
+  }
+  setBreadcrumbSegments(segments);
+}
+
+function setBreadcrumbSegments(segments: BreadcrumbSegment[]): void {
+  let html = `<span class="breadcrumb-home" data-breadcrumb-home="true">Home</span>`;
+  for (const [index, segment] of segments.entries()) {
+    const isLast = index === segments.length - 1;
+    const classes = ["breadcrumb-segment"];
+    if (isLast) classes.push("breadcrumb-current");
+    if (segment.onClick) classes.push("breadcrumb-link");
+    html += `<span class="breadcrumb-sep">/</span><span class="${classes.join(" ")}" data-breadcrumb-index="${index}">${escapeHtml(segment.label)}</span>`;
+  }
   breadcrumb.innerHTML = html;
-  breadcrumb.querySelector(".breadcrumb-home")!.addEventListener("click", showWelcome);
+  breadcrumb.querySelector("[data-breadcrumb-home='true']")?.addEventListener("click", showWelcome);
+
+  for (const [index, segment] of segments.entries()) {
+    if (!segment.onClick) continue;
+    breadcrumb
+      .querySelector(`[data-breadcrumb-index="${index}"]`)
+      ?.addEventListener("click", segment.onClick);
+  }
 }
 
 function showWelcome() {
+  cleanupCurrentPanel?.();
+  cleanupCurrentPanel = null;
   currentGroupId = null;
   currentRouteId = null;
   lastResult = null;
   clearActive();
   clearStatus();
   renderWelcomeGrid();
-  breadcrumb.innerHTML = `<span class="breadcrumb-home">Home</span>`;
+  setBreadcrumbSegments([]);
   mainBody.innerHTML = "";
   mainBody.appendChild(welcomePanel);
   welcomePanel.style.display = "";
@@ -503,6 +543,8 @@ function showWelcome() {
 // ── Group Panel ──────────────────────────────────────────
 
 function renderGroupPanel(group: NavGroup, routes: CommandRoute[]) {
+  cleanupCurrentPanel?.();
+  cleanupCurrentPanel = null;
   mainBody.innerHTML = "";
   const panel = document.createElement("div");
   panel.className = "panel";
@@ -552,6 +594,12 @@ function renderGroupPanel(group: NavGroup, routes: CommandRoute[]) {
   panel.appendChild(resultContainer);
 
   mainBody.appendChild(panel);
+}
+
+function escapeHtml(value: string): string {
+  const div = document.createElement("div");
+  div.textContent = value;
+  return div.innerHTML;
 }
 
 // ── Command Execution ────────────────────────────────────

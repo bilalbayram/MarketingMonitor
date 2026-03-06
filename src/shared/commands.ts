@@ -863,6 +863,7 @@ export const ROUTES: CommandRoute[] = [
 const ICONS: Record<string, string> = {
   Auth: "\u{1F512}",
   API: "\u{1F4E1}",
+  "Campaign Explorer": "\u{1F9ED}",
   Campaigns: "\u{1F4E3}",
   "Ad Sets": "\u{1F4CB}",
   Ads: "\u{1F5BC}",
@@ -883,17 +884,24 @@ const ICONS: Record<string, string> = {
 
 // Build nav groups from routes
 const groupOrder = [
-  "Auth", "API", "Campaigns", "Ad Sets", "Ads", "Creatives", "Audiences",
+  "Auth", "API", "Campaign Explorer", "Campaigns", "Ad Sets", "Ads", "Creatives", "Audiences",
   "Catalogs", "Instagram", "Insights", "Schema", "Ops", "Smoke",
   "Enterprise", "Diagnostics", "Plugins", "Changelog", "Lint",
 ];
 
-export const NAV_GROUPS: NavGroup[] = groupOrder.map((label) => ({
-  id: label.toLowerCase().replace(/\s+/g, "-"),
-  label,
-  icon: ICONS[label] || "\u{25CF}",
-  routeIds: ROUTES.filter((r) => r.navGroup === label).map((r) => r.routeId),
-})).filter((g) => g.routeIds.length > 0);
+const EXTRA_NAV_GROUPS: Record<string, string[]> = {
+  "Campaign Explorer": ["campaign-explorer.view"],
+};
+
+export const NAV_GROUPS: NavGroup[] = groupOrder.map((label) => {
+  const routeIds = ROUTES.filter((r) => r.navGroup === label).map((r) => r.routeId);
+  return {
+    id: label.toLowerCase().replace(/\s+/g, "-"),
+    label,
+    icon: ICONS[label] || "\u{25CF}",
+    routeIds: routeIds.length > 0 ? routeIds : (EXTRA_NAV_GROUPS[label] ?? []),
+  };
+}).filter((g) => g.routeIds.length > 0);
 
 // ── Lookup Helpers ───────────────────────────────────────
 

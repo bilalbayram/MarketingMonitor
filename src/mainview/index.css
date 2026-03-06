@@ -406,6 +406,16 @@ body {
   color: var(--text-secondary);
 }
 
+.breadcrumb-home,
+.breadcrumb-link {
+  cursor: pointer;
+}
+
+.breadcrumb-home:hover,
+.breadcrumb-link:hover {
+  color: var(--text-primary);
+}
+
 .breadcrumb-sep { color: var(--text-muted); }
 .breadcrumb-current { color: var(--text-primary); font-weight: 600; }
 
@@ -938,6 +948,95 @@ body {
   text-align: center;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+/* ── Campaign Explorer ───────────────────────────────── */
+
+.campaign-explorer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.campaign-explorer-card {
+  padding: 16px 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+}
+
+.campaign-explorer-table-wrapper {
+  max-height: none;
+}
+
+.campaign-explorer-row {
+  cursor: pointer;
+}
+
+.campaign-explorer-row.selected td {
+  background: var(--accent-muted);
+}
+
+.campaign-explorer-name-cell {
+  min-width: 360px;
+}
+
+.campaign-explorer-name-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.campaign-explorer-toggle {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  font-size: 12px;
+}
+
+.campaign-explorer-toggle:hover {
+  color: var(--text-primary);
+}
+
+.campaign-explorer-toggle.leaf {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.campaign-explorer-kind {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.campaign-explorer-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.campaign-explorer-meta-row td {
+  background: var(--bg-main);
+}
+
+.campaign-explorer-meta-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
 }
 
 /* ── Error Card ───────────────────────────────────────── */

@@ -24,9 +24,7 @@ let onProfileChange: SidebarContextCallbacks["onProfileChange"] = () => {};
 let onModeChange: SidebarContextCallbacks["onModeChange"] = () => {};
 
 const READ_ONLY_GROUP_IDS = new Set([
-  "campaigns",
-  "ad-sets",
-  "ads",
+  "campaign-explorer",
   "creatives",
   "audiences",
   "instagram",
