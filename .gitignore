@@ -4,3 +4,4 @@ dist/
 artifacts/
 *.db
 .DS_Store
+.agents/

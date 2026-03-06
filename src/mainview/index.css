@@ -220,7 +220,10 @@ body {
 }
 
 .brand-icon {
-  font-size: 18px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .brand-text {
@@ -1294,6 +1297,101 @@ body {
 
 .settings-panel {
   max-width: 560px;
+}
+
+.setup-panel {
+  max-width: 720px;
+}
+
+.setup-card,
+.settings-status-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.setup-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--warning);
+  margin-bottom: 8px;
+}
+
+.setup-command-block {
+  margin-top: 18px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.setup-command-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.setup-command,
+.settings-status-row code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.setup-meta {
+  margin-top: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.setup-meta-row,
+.settings-status-row,
+.settings-status-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.setup-meta-row,
+.settings-status-row {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.settings-status-header {
+  margin-bottom: 14px;
+}
+
+.settings-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-status-badge.ok {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.settings-status-badge.warning {
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .settings-group {

@@ -1,10 +1,11 @@
 import type { ElectrobunConfig } from "electrobun";
+import packageJson from "./package.json" with { type: "json" };
 
 export default {
 	app: {
 		name: "marketing-monitor",
 		identifier: "dev.marketingmonitor.meta",
-		version: "0.1.0",
+		version: packageJson.version,
 	},
 	build: {
 		bun: {
@@ -18,6 +19,7 @@ export default {
 		copy: {
 			"src/mainview/index.html": "views/mainview/index.html",
 			"src/mainview/index.css": "views/mainview/index.css",
+			"src/mainview/orb.png": "views/mainview/orb.png",
 		},
 		mac: {
 			icons: "icon.iconset",
