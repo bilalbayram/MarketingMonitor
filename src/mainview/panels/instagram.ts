@@ -7,6 +7,7 @@ import { getData } from "../components/result-normalizers";
 import { getSelectedIgUserId, getIgAccounts, isPowerUserMode } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
+export type MediaAssetResolver = (url: string) => Promise<string | null>;
 
 // ── Tab definitions ──────────────────────────────────────
 
@@ -33,7 +34,8 @@ type PublishSubTabId = (typeof PUBLISH_SUBTABS)[number]["id"];
 
 export function renderInstagramPanel(
   container: HTMLElement,
-  executeFn: PanelExecuteFn
+  executeFn: PanelExecuteFn,
+  resolveMediaAsset?: MediaAssetResolver
 ): void {
   const powerUser = isPowerUserMode();
   const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "posts");
@@ -167,11 +169,15 @@ export function renderInstagramPanel(
             const thumbUrl = post.thumbnail_url || post.media_url;
             if (thumbUrl) {
               const img = document.createElement("img");
-              img.src = thumbUrl;
               img.alt = post.caption?.substring(0, 50) || "Post";
               img.style.cssText = "width: 100%; height: 180px; object-fit: cover; display: block;";
               img.onerror = () => { img.style.display = "none"; };
               card.appendChild(img);
+
+              void (async () => {
+                const cachedUrl = resolveMediaAsset ? await resolveMediaAsset(thumbUrl) : null;
+                img.src = cachedUrl || thumbUrl;
+              })();
             }
 
             // Info section

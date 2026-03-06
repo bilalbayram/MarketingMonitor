@@ -128,7 +128,7 @@ export function renderCampaignExplorerPanel(
         "page-size": 100,
         "follow-next": true,
       },
-    });
+    }, force);
 
     if (disposed || requestContext !== contextKey) return;
 
@@ -171,7 +171,7 @@ export function renderCampaignExplorerPanel(
         "page-size": 100,
         "follow-next": true,
       },
-    });
+    }, force);
 
     if (disposed || requestContext !== contextKey) return;
 
@@ -209,7 +209,7 @@ export function renderCampaignExplorerPanel(
         "page-size": 100,
         "follow-next": true,
       },
-    });
+    }, force);
 
     if (disposed || requestContext !== contextKey) return;
 
@@ -253,10 +253,11 @@ export function renderCampaignExplorerPanel(
     return `${getActiveProfile() ?? ""}:${getSelectedAdAccountId() ?? ""}`;
   }
 
-  async function executeSilently(request: CommandRequest): Promise<CommandResult> {
+  async function executeSilently(request: CommandRequest, bypassCache = false): Promise<CommandResult> {
     return executeFn({
       ...(request as CommandRequest),
       __silent: true,
+      __bypassCache: bypassCache,
     } as CommandRequest);
   }
 

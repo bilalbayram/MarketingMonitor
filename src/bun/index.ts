@@ -29,8 +29,11 @@ import {
   invalidateCacheForPath,
   getSettings as dbGetSettings,
   saveSettings as dbSaveSettings,
+  getMediaCacheEntry,
+  setMediaCacheEntry,
 } from "./db";
 import { executeCommand, cancelCommand, getMetaCLIInfo, listMetaProfiles } from "./metacli";
+import { existsSync, mkdirSync, unlinkSync } from "fs";
 
 // Initialize database
 initDB();
@@ -49,6 +52,19 @@ function isMutation(commandPath: string[]): boolean {
 
 function shouldCache(route: CommandRoute | undefined): boolean {
   return route?.supportsCache === true;
+}
+
+function getCacheTtlMinutes(request: CommandRequest): number {
+  if (request.commandPath[0] === "api" && request.commandPath[1] === "get") {
+    return 60;
+  }
+  if (request.commandPath[0] === "insights") {
+    return 15;
+  }
+  if (request.commandPath[0] === "auth") {
+    return 10;
+  }
+  return 30;
 }
 
 function resolveStoredProfile(defaultProfile: string, availableProfiles: string[]): string | null {
@@ -169,6 +185,7 @@ type MarketingMonitorRPC = {
       saveQuery: { params: { name: string; routeId: string; request: CommandRequest; pinned?: boolean }; response: SavedQuery };
       deleteSavedQuery: { params: { id: number }; response: { success: boolean } };
       getCachedResult: { params: { request: CommandRequest }; response: CommandResult | null };
+      getMediaAsset: { params: { url: string }; response: { dataUrl: string | null; cached: boolean } };
     };
     messages: {
       commandOutput: { requestId: string; line: string };
@@ -203,7 +220,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
         if (isMutation(prepared.request.commandPath)) {
           invalidateCacheForPath([prepared.request.commandPath[0]]);
         } else if (shouldCache(route) && result.mode === "envelope" && result.envelope.success) {
-          setCachedResult(prepared.request, result);
+          setCachedResult(prepared.request, result, getCacheTtlMinutes(prepared.request));
         }
 
         return result;
@@ -270,7 +287,14 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
           const lines = cached.rawOutput.trim().split("\n").filter(Boolean);
           return {
             mode: "stream" as const,
-            lines: lines.map((l, i) => ({ index: i, data: JSON.parse(l) })),
+            lines: lines.map((line, index) => {
+              const parsed = JSON.parse(line);
+              const data =
+                parsed && typeof parsed === "object" && "contract_version" in parsed
+                  ? parsed.data
+                  : parsed;
+              return { index, data };
+            }),
             rawOutput: cached.rawOutput,
             executionTimeMs: 0,
           };
@@ -281,6 +305,10 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
           rawOutput: cached.rawOutput,
           executionTimeMs: 0,
         };
+      },
+
+      getMediaAsset: async ({ url }) => {
+        return getMediaAsset(url);
       },
     },
     messages: {},
@@ -353,3 +381,101 @@ const mainWindow = new BrowserWindow({
 
 console.log("Marketing Monitor started!");
 console.log(`Data directory: ${Utils.paths.userData}`);
+
+const MEDIA_CACHE_DIR = join(Utils.paths.userData, "media-cache");
+
+function ensureMediaCacheDir(): void {
+  if (!existsSync(MEDIA_CACHE_DIR)) {
+    mkdirSync(MEDIA_CACHE_DIR, { recursive: true });
+  }
+}
+
+async function getMediaAsset(url: string): Promise<{ dataUrl: string | null; cached: boolean }> {
+  try {
+    ensureMediaCacheDir();
+
+    const cachedEntry = getMediaCacheEntry(url);
+    if (cachedEntry && existsSync(cachedEntry.filePath)) {
+      return {
+        dataUrl: await fileToDataUrl(cachedEntry.filePath, cachedEntry.contentType),
+        cached: true,
+      };
+    }
+
+    if (cachedEntry && !existsSync(cachedEntry.filePath)) {
+      try {
+        unlinkSync(cachedEntry.filePath);
+      } catch {
+        // Ignore missing files while healing cache state.
+      }
+    }
+
+    const response = await fetch(url);
+    if (!response.ok) {
+      return { dataUrl: null, cached: false };
+    }
+
+    const contentType = response.headers.get("content-type") || guessContentType(url);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const targetPath = join(MEDIA_CACHE_DIR, `${hashValue(url)}${extensionFor(contentType, url)}`);
+
+    await Bun.write(targetPath, bytes);
+    setMediaCacheEntry(url, targetPath, contentType, 60 * 24 * 30);
+
+    return {
+      dataUrl: buildDataUrl(bytes, contentType),
+      cached: false,
+    };
+  } catch {
+    return { dataUrl: null, cached: false };
+  }
+}
+
+async function fileToDataUrl(filePath: string, contentType: string | null): Promise<string | null> {
+  try {
+    const bytes = new Uint8Array(await Bun.file(filePath).arrayBuffer());
+    return buildDataUrl(bytes, contentType || guessContentType(filePath));
+  } catch {
+    return null;
+  }
+}
+
+function buildDataUrl(bytes: Uint8Array, contentType: string | null): string {
+  return `data:${contentType || "application/octet-stream"};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+function hashValue(input: string): string {
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(input);
+  return hasher.digest("hex");
+}
+
+function extensionFor(contentType: string | null, url: string): string {
+  if (contentType?.includes("jpeg")) return ".jpg";
+  if (contentType?.includes("png")) return ".png";
+  if (contentType?.includes("webp")) return ".webp";
+  if (contentType?.includes("gif")) return ".gif";
+  if (contentType?.includes("mp4")) return ".mp4";
+
+  try {
+    const pathname = new URL(url).pathname;
+    const lastDot = pathname.lastIndexOf(".");
+    if (lastDot !== -1) {
+      return pathname.slice(lastDot);
+    }
+  } catch {
+    // Ignore URL parsing failures and fall back to generic extension.
+  }
+
+  return ".bin";
+}
+
+function guessContentType(url: string): string {
+  const normalized = url.toLowerCase();
+  if (normalized.endsWith(".jpg") || normalized.endsWith(".jpeg")) return "image/jpeg";
+  if (normalized.endsWith(".png")) return "image/png";
+  if (normalized.endsWith(".webp")) return "image/webp";
+  if (normalized.endsWith(".gif")) return "image/gif";
+  if (normalized.endsWith(".mp4")) return "video/mp4";
+  return "application/octet-stream";
+}

@@ -158,4 +158,5 @@ export type AppSettings = {
   default_profile: string;
   theme: "auto" | "light" | "dark";
   sidebar_collapsed: boolean;
+  last_ad_account_by_profile: Record<string, string>;
 };

@@ -16,12 +16,14 @@ export type SidebarCallback = (navGroupId: string) => void;
 export type SidebarContextCallbacks = {
   onProfileChange?: (profileName: string | null) => void;
   onModeChange?: (mode: UiMode) => void;
+  onAdAccountChange?: (accountId: string | null) => void;
 };
 
 let activeId: string | null = null;
 let onNavigate: SidebarCallback = () => {};
 let onProfileChange: SidebarContextCallbacks["onProfileChange"] = () => {};
 let onModeChange: SidebarContextCallbacks["onModeChange"] = () => {};
+let onAdAccountChange: SidebarContextCallbacks["onAdAccountChange"] = () => {};
 
 const READ_ONLY_GROUP_IDS = new Set([
   "campaign-explorer",
@@ -46,6 +48,7 @@ export function initSidebar(
   onNavigate = callback;
   onProfileChange = callbacks.onProfileChange ?? (() => {});
   onModeChange = callbacks.onModeChange ?? (() => {});
+  onAdAccountChange = callbacks.onAdAccountChange ?? (() => {});
   const nav = document.getElementById("sidebar-nav")!;
   nav.innerHTML = "";
 
@@ -113,7 +116,13 @@ function initProfileSelector(): void {
 function initAccountSelector(): void {
   const selector = document.getElementById("account-selector") as HTMLSelectElement;
 
-  selector.addEventListener("change", () => selectAdAccount(selector.value));
+  selector.addEventListener("change", () => {
+    const nextAccountId = selector.value || null;
+    if (nextAccountId) {
+      selectAdAccount(nextAccountId);
+    }
+    onAdAccountChange?.(nextAccountId);
+  });
 }
 
 function refreshSidebarState(): void {

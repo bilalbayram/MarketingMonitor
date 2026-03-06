@@ -65,6 +65,7 @@ type MarketingMonitorRPC = {
       saveQuery: { params: { name: string; routeId: string; request: CommandRequest; pinned?: boolean }; response: SavedQuery };
       deleteSavedQuery: { params: { id: number }; response: { success: boolean } };
       getCachedResult: { params: { request: CommandRequest }; response: CommandResult | null };
+      getMediaAsset: { params: { url: string }; response: { dataUrl: string | null; cached: boolean } };
     };
     messages: {
       commandOutput: { requestId: string; line: string };
@@ -93,6 +94,12 @@ let appSettings: AppSettings | null = null;
 let cliAvailable = false;
 let authProfiles: AuthProfileSummary[] = [];
 let cleanupCurrentPanel: (() => void) | null = null;
+const mediaAssetRequests = new Map<string, Promise<string | null>>();
+
+type InternalCommandRequest = CommandRequest & {
+  __silent?: boolean;
+  __bypassCache?: boolean;
+};
 
 // DOM refs
 const mainBody = document.getElementById("main-body")!;
@@ -133,21 +140,72 @@ function getProfileStatusLabel(): string {
 }
 
 function enrichRequest(request: CommandRequest): CommandRequest {
-  const profile = request.globalFlags?.profile || getActiveProfile() || undefined;
-  if (!profile) return request;
+  const sanitizedRequest = {
+    commandPath: [...request.commandPath],
+    args: request.args ? [...request.args] : undefined,
+    flags: request.flags ? { ...request.flags } : undefined,
+    globalFlags: request.globalFlags ? { ...request.globalFlags } : undefined,
+  } satisfies CommandRequest;
+
+  const profile = sanitizedRequest.globalFlags?.profile || getActiveProfile() || undefined;
+  if (!profile) return sanitizedRequest;
 
   return {
-    ...request,
+    ...sanitizedRequest,
     globalFlags: {
-      ...request.globalFlags,
+      ...sanitizedRequest.globalFlags,
       profile,
     },
   };
 }
 
+function getRouteForRequest(request: CommandRequest): CommandRoute | undefined {
+  return ROUTES.find((route) =>
+    JSON.stringify(route.commandPath) === JSON.stringify(request.commandPath)
+  );
+}
+
+async function executePreparedRequest(
+  preparedRequest: CommandRequest,
+  options: { bypassCache?: boolean } = {}
+): Promise<CommandResult> {
+  const route = getRouteForRequest(preparedRequest);
+  const stream = route?.supportsStreaming && preparedRequest.flags?.["stream"] === true;
+
+  if (route?.supportsCache && !options.bypassCache) {
+    const cachedResult = await electrobun.rpc!.request.getCachedResult({ request: preparedRequest });
+    if (cachedResult) {
+      return cachedResult;
+    }
+  }
+
+  return electrobun.rpc!.request.executeCommand({ request: preparedRequest, stream });
+}
+
 async function saveSettingsLocally(settings: AppSettings): Promise<void> {
   await electrobun.rpc!.request.saveSettings(settings);
   appSettings = settings;
+}
+
+function getStoredAdAccountId(profileName: string | null): string | null {
+  if (!profileName || !appSettings) return null;
+  return appSettings.last_ad_account_by_profile?.[profileName] ?? null;
+}
+
+async function persistSelectedAdAccount(
+  profileName: string | null,
+  accountId: string | null
+): Promise<void> {
+  if (!appSettings || !profileName || !accountId) return;
+  if (appSettings.last_ad_account_by_profile?.[profileName] === accountId) return;
+
+  await saveSettingsLocally({
+    ...appSettings,
+    last_ad_account_by_profile: {
+      ...(appSettings.last_ad_account_by_profile ?? {}),
+      [profileName]: accountId,
+    },
+  });
 }
 
 function mergeIgAccounts(seed: IgAccount[], discovered: IgAccount[]): IgAccount[] {
@@ -188,14 +246,14 @@ async function hydrateIgAccounts(
     accounts.map(async (account) => {
       if (!account.id) return account;
       try {
-        const result = await electrobun.rpc!.request.executeCommand({
-          request: {
+        const result = await executePreparedRequest(
+          enrichRequest({
             commandPath: ["api", "get"],
             args: [`/${account.id}`],
             flags: { fields: "id,username,name" },
             globalFlags: { profile: profileName, output: "json" },
-          },
-        });
+          })
+        );
         const data = getData(result);
         return {
           id: data?.id || account.id,
@@ -246,36 +304,46 @@ async function reloadProfileContext(profileName: string | null): Promise<void> {
   }
 
   try {
-    const result = await electrobun.rpc!.request.executeCommand({
-      request: {
+    const result = await executePreparedRequest(
+      enrichRequest({
         commandPath: ["insights", "accounts", "list"],
         globalFlags: { profile: profileName, output: "json" },
-      },
-    });
+      })
+    );
     const data = getData(result);
     const accounts: any[] = Array.isArray(data) ? data : data ? [data] : [];
-    setAdAccounts(
-      accounts
-        .map((account: any) => ({
-          id: account.account_id || account.id || "",
-          name: account.name || "Unnamed",
-          currency: account.currency,
-          timezone: account.timezone_name,
-        }))
-        .filter((account) => account.id)
-    );
+    const normalizedAccounts = accounts
+      .map((account: any) => ({
+        id: account.account_id || account.id || "",
+        name: account.name || "Unnamed",
+        currency: account.currency,
+        timezone: account.timezone_name,
+      }))
+      .filter((account) => account.id);
+
+    const restoredAccountId = getStoredAdAccountId(profileName);
+    const resolvedAccountId =
+      normalizedAccounts.find((account) => account.id === restoredAccountId)?.id ??
+      normalizedAccounts[0]?.id ??
+      null;
+
+    setAdAccounts(normalizedAccounts, resolvedAccountId);
+
+    if (resolvedAccountId) {
+      await persistSelectedAdAccount(profileName, resolvedAccountId);
+    }
   } catch {
     setAdAccounts([]);
   }
 
   try {
-    const igResult = await electrobun.rpc!.request.executeCommand({
-      request: {
+    const igResult = await executePreparedRequest(
+      enrichRequest({
         commandPath: ["auth", "discover"],
         flags: { mode: "ig" },
         globalFlags: { profile: profileName, output: "json" },
-      },
-    });
+      })
+    );
     const igData = getData(igResult);
     const igRows: any[] = Array.isArray(igData?.instagram_accounts)
       ? igData.instagram_accounts
@@ -320,6 +388,10 @@ async function handleProfileChange(profileName: string | null): Promise<void> {
   refreshVisibleView();
 }
 
+async function handleAdAccountChange(accountId: string | null): Promise<void> {
+  await persistSelectedAdAccount(getActiveProfile(), accountId);
+}
+
 function handleModeChange(mode: UiMode): void {
   renderWelcomeGrid();
 
@@ -353,6 +425,9 @@ async function boot() {
       },
       onModeChange: (mode) => {
         handleModeChange(mode);
+      },
+      onAdAccountChange: (accountId) => {
+        void handleAdAccountChange(accountId);
       },
     }
   );
@@ -398,15 +473,12 @@ function renderWelcomeGrid() {
 // ── Panel Execute (shared by specialized panels) ─────────
 
 async function panelExecute(request: CommandRequest): Promise<CommandResult> {
+  const internalRequest = request as InternalCommandRequest;
+  const silent = Boolean(internalRequest.__silent);
+  const bypassCache = Boolean(internalRequest.__bypassCache);
   const preparedRequest = enrichRequest(request);
-  const silent = Boolean((preparedRequest as CommandRequest & { __silent?: boolean }).__silent);
   lastRequest = preparedRequest;
-  const route = ROUTES.find((r) =>
-    JSON.stringify(r.commandPath) === JSON.stringify(preparedRequest.commandPath)
-  );
-  const stream = route?.supportsStreaming && preparedRequest.flags?.["stream"] === true;
-
-  const result = await electrobun.rpc!.request.executeCommand({ request: preparedRequest, stream });
+  const result = await executePreparedRequest(preparedRequest, { bypassCache });
   lastResult = result;
   updateStatusFromResult(result);
 
@@ -421,6 +493,27 @@ async function panelExecute(request: CommandRequest): Promise<CommandResult> {
   }
 
   return result;
+}
+
+async function resolveMediaAsset(url: string): Promise<string | null> {
+  const normalizedUrl = url.trim();
+  if (!normalizedUrl) return null;
+
+  const existingRequest = mediaAssetRequests.get(normalizedUrl);
+  if (existingRequest) {
+    return existingRequest;
+  }
+
+  const request = electrobun.rpc!.request
+    .getMediaAsset({ url: normalizedUrl })
+    .then((response) => response.dataUrl)
+    .catch(() => null)
+    .finally(() => {
+      mediaAssetRequests.delete(normalizedUrl);
+    });
+
+  mediaAssetRequests.set(normalizedUrl, request);
+  return request;
 }
 
 async function panelExport(data: string, format: string, name: string): Promise<void> {
@@ -448,7 +541,7 @@ const SPECIALIZED_PANELS: Record<string, SpecializedPanelRenderer> = {
   ads: (c) => renderAdsPanel(c, panelExecute),
   creatives: (c) => renderCreativesPanel(c, panelExecute),
   audiences: (c) => renderAudiencesPanel(c, panelExecute),
-  instagram: (c) => renderInstagramPanel(c, panelExecute),
+  instagram: (c) => renderInstagramPanel(c, panelExecute, resolveMediaAsset),
   catalogs: (c) => renderCatalogsPanel(c, panelExecute),
   ops: (c) => renderOpsPanel(c, panelExecute),
   smoke: (c) => renderSmokePanel(c, panelExecute),
@@ -774,6 +867,7 @@ async function showSettings() {
         default_profile: (document.getElementById("s-default-profile") as HTMLInputElement).value.trim() || "default",
         theme: appSettings?.theme ?? "auto",
         sidebar_collapsed: appSettings?.sidebar_collapsed ?? false,
+        last_ad_account_by_profile: appSettings?.last_ad_account_by_profile ?? {},
       };
       try {
         await saveSettingsLocally(newSettings);

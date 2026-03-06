@@ -72,6 +72,14 @@ function migrate() {
       expires_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS media_cache (
+      url TEXT PRIMARY KEY,
+      file_path TEXT NOT NULL,
+      content_type TEXT,
+      fetched_at TEXT DEFAULT (datetime('now')),
+      expires_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS saved_queries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -412,6 +420,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   default_profile: "default",
   theme: "auto",
   sidebar_collapsed: false,
+  last_ad_account_by_profile: {},
 };
 
 export function getSettings(): AppSettings {
@@ -424,6 +433,10 @@ export function getSettings(): AppSettings {
     default_profile: map.default_profile ?? DEFAULT_SETTINGS.default_profile,
     theme: (map.theme as "auto" | "light" | "dark") ?? DEFAULT_SETTINGS.theme,
     sidebar_collapsed: map.sidebar_collapsed === "true" ? true : DEFAULT_SETTINGS.sidebar_collapsed,
+    last_ad_account_by_profile: parseJsonRecord(
+      map.last_ad_account_by_profile,
+      DEFAULT_SETTINGS.last_ad_account_by_profile
+    ),
   };
 }
 
@@ -434,6 +447,70 @@ export function saveSettings(settings: AppSettings): void {
     stmt.run("default_profile", settings.default_profile);
     stmt.run("theme", settings.theme);
     stmt.run("sidebar_collapsed", String(settings.sidebar_collapsed));
+    stmt.run("last_ad_account_by_profile", JSON.stringify(settings.last_ad_account_by_profile ?? {}));
   });
   txn();
+}
+
+export function getMediaCacheEntry(url: string): {
+  filePath: string;
+  contentType: string | null;
+  expiresAt: string | null;
+} | null {
+  const row = db
+    .query<{ file_path: string; content_type: string | null; expires_at: string | null }, [string]>(
+      `SELECT file_path, content_type, expires_at FROM media_cache WHERE url = ?`
+    )
+    .get(url);
+
+  if (!row) return null;
+
+  if (row.expires_at && new Date(row.expires_at) < new Date()) {
+    db.run(`DELETE FROM media_cache WHERE url = ?`, [url]);
+    return null;
+  }
+
+  return {
+    filePath: row.file_path,
+    contentType: row.content_type,
+    expiresAt: row.expires_at,
+  };
+}
+
+export function setMediaCacheEntry(
+  url: string,
+  filePath: string,
+  contentType: string | null,
+  ttlMinutes: number
+): void {
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60_000).toISOString();
+  db.run(
+    `INSERT OR REPLACE INTO media_cache (url, file_path, content_type, fetched_at, expires_at)
+     VALUES (?, ?, ?, datetime('now'), ?)`,
+    [url, filePath, contentType, expiresAt]
+  );
+}
+
+function parseJsonRecord(
+  rawValue: string | undefined,
+  fallback: Record<string, string>
+): Record<string, string> {
+  if (!rawValue) return fallback;
+
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return fallback;
+    }
+
+    const output: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string" && value.trim()) {
+        output[key] = value;
+      }
+    }
+    return output;
+  } catch {
+    return fallback;
+  }
 }

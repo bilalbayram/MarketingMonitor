@@ -23,11 +23,13 @@ function notify(): void {
 
 // ── Ad Accounts ──────────────────────────────────────────
 
-export function setAdAccounts(accounts: AdAccount[]): void {
+export function setAdAccounts(accounts: AdAccount[], preferredAccountId?: string | null): void {
   adAccounts = accounts;
   selectedAdAccountId = accounts.length === 0
     ? null
-    : accounts.some((account) => account.id === selectedAdAccountId)
+    : preferredAccountId && accounts.some((account) => account.id === preferredAccountId)
+      ? preferredAccountId
+      : accounts.some((account) => account.id === selectedAdAccountId)
       ? selectedAdAccountId
       : accounts[0].id;
   notify();
