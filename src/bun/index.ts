@@ -52,7 +52,7 @@ function shouldCache(route: CommandRoute | undefined): boolean {
 
 // ── RPC Type Definition ──────────────────────────────────
 
-type PowerBrokerRPC = {
+type MarketingMonitorRPC = {
   bun: RPCSchema<{
     requests: {
       executeCommand: { params: { request: CommandRequest; stream?: boolean }; response: CommandResult };
@@ -80,7 +80,7 @@ type PowerBrokerRPC = {
 
 // ── RPC Handlers ─────────────────────────────────────────
 
-const powerBrokerRPC = BrowserView.defineRPC<PowerBrokerRPC>({
+const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
   maxRequestTime: 120_000,
   handlers: {
     requests: {
@@ -224,7 +224,7 @@ ApplicationMenu.setApplicationMenu([
 
 // ── Tray ─────────────────────────────────────────────────
 
-const tray = new Tray({ title: "PB" });
+const tray = new Tray({ title: "MM" });
 tray.setMenu([
   { type: "normal", label: "Show Window", action: "show-window" },
   { type: "normal", label: "Validate Auth", action: "validate-auth" },
@@ -235,9 +235,9 @@ tray.setMenu([
 // ── Window ───────────────────────────────────────────────
 
 const mainWindow = new BrowserWindow({
-  title: "Power Broker",
+  title: "Marketing Monitor",
   url: "views://mainview/index.html",
-  rpc: powerBrokerRPC,
+  rpc: marketingMonitorRPC,
   frame: {
     width: 1200,
     height: 800,
@@ -246,5 +246,5 @@ const mainWindow = new BrowserWindow({
   },
 });
 
-console.log("Power Broker started!");
+console.log("Marketing Monitor started!");
 console.log(`Data directory: ${Utils.paths.userData}`);

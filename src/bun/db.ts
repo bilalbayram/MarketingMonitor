@@ -1,17 +1,22 @@
 import { Database } from "bun:sqlite";
 import { Utils } from "electrobun/bun";
 import { join } from "path";
-import { mkdirSync, existsSync } from "fs";
+import { mkdirSync, existsSync, renameSync } from "fs";
 import type { HistoryEntry, SavedQuery, AppSettings, CommandRequest, CommandResult } from "../shared/types";
 
 const dataDir = Utils.paths.userData;
-const DB_PATH = join(dataDir, "power-broker.db");
+const DB_PATH = join(dataDir, "marketing-monitor.db");
+const OLD_DB_PATH = join(dataDir, "power-broker.db");
 
 let db: Database;
 
 export function initDB(): Database {
   if (!existsSync(dataDir)) {
     mkdirSync(dataDir, { recursive: true });
+  }
+  // Migrate old DB file if it exists and new one doesn't
+  if (!existsSync(DB_PATH) && existsSync(OLD_DB_PATH)) {
+    renameSync(OLD_DB_PATH, DB_PATH);
   }
   db = new Database(DB_PATH, { create: true });
   db.exec("PRAGMA journal_mode=WAL");
@@ -241,7 +246,7 @@ export function deleteSavedQuery(id: number): boolean {
 const DEFAULT_SETTINGS: AppSettings = {
   metacli_path: "meta",
   default_profile: "default",
-  theme: "dark",
+  theme: "auto",
   sidebar_collapsed: false,
 };
 
@@ -253,7 +258,7 @@ export function getSettings(): AppSettings {
   return {
     metacli_path: map.metacli_path ?? DEFAULT_SETTINGS.metacli_path,
     default_profile: map.default_profile ?? DEFAULT_SETTINGS.default_profile,
-    theme: (map.theme as "light" | "dark") ?? DEFAULT_SETTINGS.theme,
+    theme: (map.theme as "auto" | "light" | "dark") ?? DEFAULT_SETTINGS.theme,
     sidebar_collapsed: map.sidebar_collapsed === "true" ? true : DEFAULT_SETTINGS.sidebar_collapsed,
   };
 }

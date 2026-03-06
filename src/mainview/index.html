@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Power Broker</title>
+    <title>Marketing Monitor</title>
     <link rel="stylesheet" href="index.css" />
   </head>
   <body>
@@ -12,11 +12,15 @@
         <div class="sidebar-header">
           <div class="sidebar-brand">
             <span class="brand-icon">&#9889;</span>
-            <span class="brand-text">Power Broker</span>
+            <span class="brand-text">Marketing Monitor</span>
           </div>
           <div class="sidebar-profile" id="sidebar-profile">
             <span class="profile-label">Profile:</span>
             <span class="profile-value" id="profile-name">--</span>
+          </div>
+          <div class="sidebar-account" id="sidebar-account" style="display:none;">
+            <label class="form-label" style="font-size:11px;">Ad Account</label>
+            <select class="form-select" id="account-selector"></select>
           </div>
         </div>
         <nav class="sidebar-nav" id="sidebar-nav"></nav>
@@ -45,7 +49,7 @@
         <div class="main-body" id="main-body">
           <!-- Welcome / panels render here -->
           <div class="welcome-panel" id="welcome-panel">
-            <h2>Welcome to Power Broker</h2>
+            <h2>Welcome to Marketing Monitor</h2>
             <p>Select a command family from the sidebar to get started.</p>
             <div class="welcome-grid" id="welcome-grid"></div>
           </div>

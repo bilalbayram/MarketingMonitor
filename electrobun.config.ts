@@ -2,8 +2,8 @@ import type { ElectrobunConfig } from "electrobun";
 
 export default {
 	app: {
-		name: "power-broker",
-		identifier: "dev.powerbroker.meta",
+		name: "marketing-monitor",
+		identifier: "dev.marketingmonitor.meta",
 		version: "0.1.0",
 	},
 	build: {

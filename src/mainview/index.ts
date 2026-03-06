@@ -9,13 +9,15 @@ import type {
   NavGroup,
 } from "../shared/types";
 import { NAV_GROUPS, ROUTES, getRoute, getRoutesForGroup, getNavGroup } from "../shared/commands";
-import { initSidebar, navigateTo, clearActive } from "./components/sidebar";
+import { initSidebar, navigateTo, clearActive, initAccountSelector } from "./components/sidebar";
 import { renderCommandForm, setFilePickerFn, getCurrentRoute } from "./components/command-form";
 import { renderResult } from "./components/result-panel";
 import { isSuccess, getErrorMessage } from "./components/result-normalizers";
 import { updateStatusProfile, updateStatusCliVersion, updateStatusFromResult, clearStatus } from "./components/status-bar";
 import { showToast } from "./components/toast";
 import { showInputModal } from "./components/modal";
+import { setAdAccounts, setIgAccounts } from "./state/account-context";
+import { getData } from "./components/result-normalizers";
 import { renderAuthPanel } from "./panels/auth";
 import { renderApiPanel } from "./panels/api";
 import { renderCampaignsPanel } from "./panels/campaigns";
@@ -37,7 +39,7 @@ import { renderPluginsPanel } from "./panels/plugins";
 
 // ── RPC Types (webview side) ─────────────────────────────
 
-type PowerBrokerRPC = {
+type MarketingMonitorRPC = {
   bun: {
     requests: {
       executeCommand: { params: { request: CommandRequest; stream?: boolean }; response: CommandResult };
@@ -65,7 +67,7 @@ type PowerBrokerRPC = {
 
 // ── Init ─────────────────────────────────────────────────
 
-const rpc = Electroview.defineRPC<PowerBrokerRPC>({
+const rpc = Electroview.defineRPC<MarketingMonitorRPC>({
   maxRequestTime: 120_000,
   handlers: { requests: {}, messages: {} },
 });
@@ -118,11 +120,22 @@ async function boot() {
     }
 
     document.getElementById("profile-name")!.textContent = settings.default_profile;
-    document.documentElement.setAttribute("data-theme", settings.theme);
+
+    // OS-native theme detection
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => document.documentElement.setAttribute("data-theme", mq.matches ? "dark" : "light");
+    applyTheme();
+    mq.addEventListener("change", applyTheme);
+
+    // Account discovery (non-blocking, failures are silent)
+    if (cliInfo.available) {
+      discoverAccounts();
+    }
   } catch (err) {
     console.error("Boot error:", err);
   }
 
+  initAccountSelector();
   document.getElementById("btn-settings")!.addEventListener("click", showSettings);
   document.getElementById("btn-history")!.addEventListener("click", showHistory);
   document.getElementById("btn-save-query")!.addEventListener("click", handleSaveQuery);
@@ -447,16 +460,6 @@ async function showSettings() {
           <input class="form-input" id="s-default-profile" value="${settings.default_profile}" placeholder="default" />
         </div>
       </div>
-      <div class="settings-group">
-        <div class="settings-group-title">Appearance</div>
-        <div class="form-row">
-          <label class="form-label" for="s-theme">Theme</label>
-          <select class="form-select" id="s-theme">
-            <option value="dark"${settings.theme === "dark" ? " selected" : ""}>Dark</option>
-            <option value="light"${settings.theme === "light" ? " selected" : ""}>Light</option>
-          </select>
-        </div>
-      </div>
       <div class="form-actions">
         <button class="btn btn-primary" id="s-save">Save Settings</button>
       </div>
@@ -465,15 +468,11 @@ async function showSettings() {
     mainBody.innerHTML = "";
     mainBody.appendChild(panel);
 
-    document.getElementById("s-theme")!.addEventListener("change", (e) => {
-      document.documentElement.setAttribute("data-theme", (e.target as HTMLSelectElement).value);
-    });
-
     document.getElementById("s-save")!.addEventListener("click", async () => {
       const newSettings: AppSettings = {
         metacli_path: (document.getElementById("s-metacli-path") as HTMLInputElement).value.trim() || "meta",
         default_profile: (document.getElementById("s-default-profile") as HTMLInputElement).value.trim() || "default",
-        theme: (document.getElementById("s-theme") as HTMLSelectElement).value as "light" | "dark",
+        theme: "auto",
         sidebar_collapsed: false,
       };
       try {
@@ -487,6 +486,52 @@ async function showSettings() {
     });
   } catch (err: any) {
     showToast(`Failed to load settings: ${err.message}`, "error");
+  }
+}
+
+// ── Account Discovery ────────────────────────────────────
+
+async function discoverAccounts(): Promise<void> {
+  try {
+    const result = await electrobun.rpc!.request.executeCommand({
+      request: { commandPath: ["insights", "accounts", "list"], globalFlags: { output: "json" } },
+    });
+    const data = getData(result);
+    const accounts: any[] = Array.isArray(data) ? data : data ? [data] : [];
+    if (accounts.length > 0) {
+      setAdAccounts(
+        accounts.map((a: any) => ({
+          id: a.account_id || a.id || "",
+          name: a.name || "Unnamed",
+          currency: a.currency,
+          timezone: a.timezone_name,
+        }))
+      );
+    }
+  } catch {
+    // Silent failure — dropdown stays hidden
+  }
+
+  try {
+    const igResult = await electrobun.rpc!.request.executeCommand({
+      request: { commandPath: ["auth", "discover"], globalFlags: { output: "json" } },
+    });
+    const igData = getData(igResult);
+    const igRaw: any[] = Array.isArray(igData) ? igData : igData ? [igData] : [];
+    // Filter to entries that look like IG accounts
+    const igAccounts = igRaw
+      .filter((a: any) => a.instagram_business_account || a.ig_user_id || a.username)
+      .map((a: any) => ({
+        id: a.instagram_business_account?.id || a.ig_user_id || a.id || "",
+        username: a.username || a.name || "",
+        name: a.name,
+      }))
+      .filter((a: any) => a.id);
+    if (igAccounts.length > 0) {
+      setIgAccounts(igAccounts);
+    }
+  } catch {
+    // Silent failure
   }
 }
 
