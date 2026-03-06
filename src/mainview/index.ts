@@ -5,6 +5,8 @@ import type {
   CommandRoute,
   AppSettings,
   HistoryEntry,
+  MetaCLIInfo,
+  MetaCLIInstallResult,
   SavedQuery,
   NavGroup,
 } from "../shared/types";
@@ -58,7 +60,8 @@ type MarketingMonitorRPC = {
       pickFile: { params: { allowedTypes?: string }; response: { paths: string[] } };
       exportResults: { params: { data: string; format: string; name: string }; response: { success: boolean; path?: string } };
       cancelCommand: { params: { requestId: string }; response: { success: boolean } };
-      getMetaCLIInfo: { params: {}; response: { path: string; available: boolean; version?: string } };
+      getMetaCLIInfo: { params: {}; response: MetaCLIInfo };
+      installMetaCLI: { params: {}; response: MetaCLIInstallResult };
       listCommandRoutes: { params: {}; response: CommandRoute[] };
       getHistory: { params: { search?: string; routeId?: string; limit?: number; offset?: number }; response: HistoryEntry[] };
       getSavedQueries: { params: {}; response: SavedQuery[] };
@@ -83,6 +86,7 @@ const rpc = Electroview.defineRPC<MarketingMonitorRPC>({
 });
 
 const electrobun = new Electrobun.Electroview({ rpc });
+const METACLI_INSTALL_COMMAND = "go install github.com/bilalbayram/metacli/cmd/meta@latest";
 
 // State
 let currentGroupId: string | null = null;
@@ -131,6 +135,85 @@ function setCliStatus(available: boolean, version?: string): void {
     dot.classList.add("error");
     text.textContent = "meta CLI not found";
   }
+}
+
+function isDefaultMetaPath(value: string | null | undefined): boolean {
+  const normalized = (value ?? "").trim();
+  return normalized === "" || normalized === "meta";
+}
+
+function shouldPersistResolvedMetaPath(
+  configuredPath: string | null | undefined,
+  resolvedPath: string
+): boolean {
+  return resolvedPath.startsWith("/") && (isDefaultMetaPath(configuredPath) || configuredPath !== resolvedPath);
+}
+
+async function refreshCliState(): Promise<MetaCLIInfo> {
+  const cliInfo = await electrobun.rpc!.request.getMetaCLIInfo({});
+  cliAvailable = cliInfo.available;
+  setCliStatus(cliInfo.available, cliInfo.version);
+
+  if (appSettings && shouldPersistResolvedMetaPath(appSettings.metacli_path, cliInfo.path)) {
+    await saveSettingsLocally({
+      ...appSettings,
+      metacli_path: cliInfo.path,
+    });
+  }
+
+  return cliInfo;
+}
+
+async function installOrUpdateMetaCli(button?: HTMLButtonElement): Promise<void> {
+  const previousLabel = button?.textContent ?? "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Installing...";
+  }
+
+  try {
+    const result = await electrobun.rpc!.request.installMetaCLI({});
+    showToast(result.message, result.success ? "success" : "error");
+
+    await refreshCliState();
+    await resolveProfilesAndContext();
+  } catch (err: any) {
+    showToast(`Failed to install metacli: ${err.message}`, "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = previousLabel;
+    }
+  }
+}
+
+function ensureMetaCliAvailable(): boolean {
+  if (cliAvailable) return true;
+  showToast("Install metacli to continue", "warning");
+  showMetaCliSetup();
+  return false;
+}
+
+function createMissingMetaCliResult(): CommandResult {
+  return {
+    mode: "envelope",
+    envelope: {
+      contract_version: "1.0",
+      command: "meta",
+      timestamp: new Date().toISOString(),
+      request_id: `missing-metacli-${Date.now()}`,
+      success: false,
+      error: {
+        type: "ConfigurationError",
+        code: -1,
+        error_subcode: 0,
+        message: "metacli is not installed",
+        retryable: false,
+      },
+    },
+    rawOutput: "",
+    executionTimeMs: 0,
+  };
 }
 
 function getProfileStatusLabel(): string {
@@ -367,6 +450,11 @@ async function reloadProfileContext(profileName: string | null): Promise<void> {
 }
 
 function refreshVisibleView(): void {
+  if (!cliAvailable) {
+    showMetaCliSetup();
+    return;
+  }
+
   if (currentGroupId) {
     showNavGroup(currentGroupId);
     return;
@@ -393,6 +481,11 @@ async function handleAdAccountChange(accountId: string | null): Promise<void> {
 }
 
 function handleModeChange(mode: UiMode): void {
+  if (!cliAvailable) {
+    showMetaCliSetup();
+    return;
+  }
+
   renderWelcomeGrid();
 
   if (currentGroupId && !isGroupVisible(currentGroupId, mode)) {
@@ -434,16 +527,14 @@ async function boot() {
   renderWelcomeGrid();
 
   try {
-    const [settings, cliInfo] = await Promise.all([
-      electrobun.rpc!.request.getSettings({}),
-      electrobun.rpc!.request.getMetaCLIInfo({}),
-    ]);
-    appSettings = settings;
-    cliAvailable = cliInfo.available;
-
-    setCliStatus(cliInfo.available, cliInfo.version);
+    appSettings = await electrobun.rpc!.request.getSettings({});
     applyThemePreference();
+    await refreshCliState();
     await resolveProfilesAndContext();
+
+    if (!cliAvailable) {
+      showMetaCliSetup();
+    }
   } catch (err) {
     console.error("Boot error:", err);
   }
@@ -473,6 +564,10 @@ function renderWelcomeGrid() {
 // ── Panel Execute (shared by specialized panels) ─────────
 
 async function panelExecute(request: CommandRequest): Promise<CommandResult> {
+  if (!ensureMetaCliAvailable()) {
+    return createMissingMetaCliResult();
+  }
+
   const internalRequest = request as InternalCommandRequest;
   const silent = Boolean(internalRequest.__silent);
   const bypassCache = Boolean(internalRequest.__bypassCache);
@@ -556,6 +651,11 @@ const SPECIALIZED_PANELS: Record<string, SpecializedPanelRenderer> = {
 // ── Navigation ───────────────────────────────────────────
 
 function showNavGroup(groupId: string) {
+  if (!cliAvailable) {
+    showMetaCliSetup();
+    return;
+  }
+
   if (!isGroupVisible(groupId)) {
     const fallbackGroupId = getFirstVisibleGroupId();
     if (fallbackGroupId) {
@@ -618,7 +718,86 @@ function setBreadcrumbSegments(segments: BreadcrumbSegment[]): void {
   }
 }
 
+function showMetaCliSetup(): void {
+  cleanupCurrentPanel?.();
+  cleanupCurrentPanel = null;
+  currentGroupId = null;
+  currentRouteId = null;
+  lastResult = null;
+  lastRequest = null;
+  clearActive();
+  clearStatus();
+  updateBreadcrumb("Setup");
+
+  const configuredPath = appSettings?.metacli_path?.trim() || "meta";
+
+  mainBody.innerHTML = `
+    <div class="panel setup-panel">
+      <div class="setup-card">
+        <div class="setup-eyebrow">Required dependency</div>
+        <h2 class="panel-title">Install metacli before using Marketing Monitor</h2>
+        <p class="panel-description">
+          This app shells out to the <code>meta</code> binary for every command. Install it once,
+          then Marketing Monitor can detect and reuse that binary on this Mac.
+        </p>
+        <div class="setup-command-block">
+          <div class="setup-command-label">Install or update metacli</div>
+          <code class="setup-command">${escapeHtml(METACLI_INSTALL_COMMAND)}</code>
+        </div>
+        <div class="setup-meta">
+          <div class="setup-meta-row">
+            <span>Configured path</span>
+            <code>${escapeHtml(configuredPath)}</code>
+          </div>
+          <div class="setup-meta-row">
+            <span>Platform</span>
+            <span>macOS only release for now</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" id="setup-install-metacli">Install / Update metacli</button>
+          <button class="btn btn-secondary" id="setup-recheck-metacli">Recheck</button>
+          <button class="btn btn-secondary" id="setup-open-settings">Open Settings</button>
+        </div>
+        <p class="form-help mt-sm">
+          Go must already be installed. If you already have <code>meta</code>, use Settings to point
+          Marketing Monitor at that binary directly.
+        </p>
+      </div>
+    </div>
+  `;
+
+  const installButton = document.getElementById("setup-install-metacli") as HTMLButtonElement | null;
+  installButton?.addEventListener("click", async () => {
+    await installOrUpdateMetaCli(installButton);
+    if (cliAvailable) {
+      showWelcome();
+    } else {
+      showMetaCliSetup();
+    }
+  });
+
+  document.getElementById("setup-recheck-metacli")?.addEventListener("click", async () => {
+    await refreshCliState();
+    await resolveProfilesAndContext();
+    if (cliAvailable) {
+      showWelcome();
+    } else {
+      showMetaCliSetup();
+    }
+  });
+
+  document.getElementById("setup-open-settings")?.addEventListener("click", () => {
+    void showSettings();
+  });
+}
+
 function showWelcome() {
+  if (!cliAvailable) {
+    showMetaCliSetup();
+    return;
+  }
+
   cleanupCurrentPanel?.();
   cleanupCurrentPanel = null;
   currentGroupId = null;
@@ -695,9 +874,17 @@ function escapeHtml(value: string): string {
   return div.innerHTML;
 }
 
+function escapeHtmlAttribute(value: string): string {
+  return escapeHtml(value).replace(/"/g, "&quot;");
+}
+
 // ── Command Execution ────────────────────────────────────
 
 async function handleExecute(request: CommandRequest) {
+  if (!ensureMetaCliAvailable()) {
+    return;
+  }
+
   if (isExecuting) return;
   isExecuting = true;
   const preparedRequest = enrichRequest(request);
@@ -835,22 +1022,66 @@ async function showSettings() {
   updateBreadcrumb("Settings");
 
   try {
-    const settings = await electrobun.rpc!.request.getSettings({});
+    const [settings, cliInfo] = await Promise.all([
+      electrobun.rpc!.request.getSettings({}),
+      electrobun.rpc!.request.getMetaCLIInfo({}),
+    ]);
+    appSettings = settings;
     const panel = document.createElement("div");
     panel.className = "panel settings-panel";
+    const resolvedPath = cliInfo.path || settings.metacli_path || "meta";
+    const cliStatusLabel = cliInfo.available ? "Installed" : "Install required";
+    const cliVersionLabel = cliInfo.version || "Unknown";
+    const installButtonLabel = cliInfo.available ? "Install / Update metacli" : "Install metacli";
 
     panel.innerHTML = `
       <h2 class="panel-title">Settings</h2>
+      <div class="settings-group">
+        <div class="settings-group-title">metacli Status</div>
+        <div class="settings-status-card">
+          <div class="settings-status-header">
+            <span class="settings-status-badge ${cliInfo.available ? "ok" : "warning"}">${cliStatusLabel}</span>
+            <span class="text-muted">${cliInfo.available ? "Ready for commands" : "Required before commands can run"}</span>
+          </div>
+          <div class="settings-status-row">
+            <span>Resolved binary</span>
+            <code>${escapeHtml(resolvedPath)}</code>
+          </div>
+          <div class="settings-status-row">
+            <span>Version</span>
+            <span>${escapeHtml(cliVersionLabel)}</span>
+          </div>
+          <div class="settings-status-row">
+            <span>Installer command</span>
+            <code>${escapeHtml(METACLI_INSTALL_COMMAND)}</code>
+          </div>
+        </div>
+        <div class="form-actions mt-sm">
+          <button class="btn btn-secondary" id="s-install-metacli">${installButtonLabel}</button>
+          <button class="btn btn-secondary" id="s-recheck-metacli">Recheck</button>
+        </div>
+        <div class="form-help">Marketing Monitor can install or update metacli with Go, then lock onto the resolved binary path.</div>
+      </div>
       <div class="settings-group mt-lg">
         <div class="settings-group-title">CLI Configuration</div>
         <div class="form-row">
           <label class="form-label" for="s-metacli-path">Meta CLI Path</label>
-          <input class="form-input" id="s-metacli-path" value="${settings.metacli_path}" placeholder="meta" />
-          <div class="form-help">Path to the meta binary (e.g., /usr/local/bin/meta)</div>
+          <input class="form-input" id="s-metacli-path" value="${escapeHtmlAttribute(settings.metacli_path)}" placeholder="meta" />
+          <div class="form-help">Use <code>meta</code>, an absolute binary path, or click install to manage it here.</div>
         </div>
         <div class="form-row mt-sm">
           <label class="form-label" for="s-default-profile">Default Profile</label>
-          <input class="form-input" id="s-default-profile" value="${settings.default_profile}" placeholder="default" />
+          <input class="form-input" id="s-default-profile" value="${escapeHtmlAttribute(settings.default_profile)}" placeholder="default" />
+        </div>
+      </div>
+      <div class="settings-group mt-lg">
+        <div class="settings-group-title">Appearance</div>
+        <div class="form-row">
+          <label class="form-label form-label-inline" for="s-tray-enabled">
+            <input type="checkbox" id="s-tray-enabled" ${settings.tray_enabled ? "checked" : ""} />
+            Menu bar icon
+          </label>
+          <div class="form-help">Show a tray icon in the macOS menu bar for quick access.</div>
         </div>
       </div>
       <div class="form-actions">
@@ -861,6 +1092,18 @@ async function showSettings() {
     mainBody.innerHTML = "";
     mainBody.appendChild(panel);
 
+    document.getElementById("s-install-metacli")?.addEventListener("click", async () => {
+      const button = document.getElementById("s-install-metacli") as HTMLButtonElement | null;
+      await installOrUpdateMetaCli(button ?? undefined);
+      await showSettings();
+    });
+
+    document.getElementById("s-recheck-metacli")?.addEventListener("click", async () => {
+      await refreshCliState();
+      await resolveProfilesAndContext();
+      await showSettings();
+    });
+
     document.getElementById("s-save")!.addEventListener("click", async () => {
       const newSettings: AppSettings = {
         metacli_path: (document.getElementById("s-metacli-path") as HTMLInputElement).value.trim() || "meta",
@@ -868,14 +1111,14 @@ async function showSettings() {
         theme: appSettings?.theme ?? "auto",
         sidebar_collapsed: appSettings?.sidebar_collapsed ?? false,
         last_ad_account_by_profile: appSettings?.last_ad_account_by_profile ?? {},
+        tray_enabled: (document.getElementById("s-tray-enabled") as HTMLInputElement).checked,
       };
       try {
         await saveSettingsLocally(newSettings);
-        const cliInfo = await electrobun.rpc!.request.getMetaCLIInfo({});
-        cliAvailable = cliInfo.available;
-        setCliStatus(cliInfo.available, cliInfo.version);
+        await refreshCliState();
         await resolveProfilesAndContext();
         showToast("Settings saved", "success");
+        await showSettings();
       } catch (err: any) {
         showToast(`Failed to save: ${err.message}`, "error");
       }

@@ -159,4 +159,19 @@ export type AppSettings = {
   theme: "auto" | "light" | "dark";
   sidebar_collapsed: boolean;
   last_ad_account_by_profile: Record<string, string>;
+  tray_enabled: boolean;
+};
+
+export type MetaCLIInfo = {
+  path: string;
+  available: boolean;
+  version?: string;
+};
+
+export type MetaCLIInstallResult = {
+  success: boolean;
+  available: boolean;
+  path: string;
+  version?: string;
+  message: string;
 };

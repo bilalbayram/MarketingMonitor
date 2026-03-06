@@ -597,6 +597,14 @@ body {
   margin-left: 2px;
 }
 
+.form-label-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-transform: none;
+  cursor: pointer;
+}
+
 .form-help {
   font-size: 11px;
   color: var(--text-muted);

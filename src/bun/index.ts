@@ -13,6 +13,8 @@ import type {
   CommandRoute,
   AppSettings,
   HistoryEntry,
+  MetaCLIInfo,
+  MetaCLIInstallResult,
   SavedQuery,
   StandardEnvelope,
 } from "../shared/types";
@@ -32,7 +34,7 @@ import {
   getMediaCacheEntry,
   setMediaCacheEntry,
 } from "./db";
-import { executeCommand, cancelCommand, getMetaCLIInfo, listMetaProfiles } from "./metacli";
+import { executeCommand, cancelCommand, getMetaCLIInfo, installMetaCLI, listMetaProfiles } from "./metacli";
 import { existsSync, mkdirSync, unlinkSync } from "fs";
 
 // Initialize database
@@ -178,7 +180,8 @@ type MarketingMonitorRPC = {
       pickFile: { params: { allowedTypes?: string }; response: { paths: string[] } };
       exportResults: { params: { data: string; format: string; name: string }; response: { success: boolean; path?: string } };
       cancelCommand: { params: { requestId: string }; response: { success: boolean } };
-      getMetaCLIInfo: { params: {}; response: { path: string; available: boolean; version?: string } };
+      getMetaCLIInfo: { params: {}; response: MetaCLIInfo };
+      installMetaCLI: { params: {}; response: MetaCLIInstallResult };
       listCommandRoutes: { params: {}; response: CommandRoute[] };
       getHistory: { params: { search?: string; routeId?: string; limit?: number; offset?: number }; response: HistoryEntry[] };
       getSavedQueries: { params: {}; response: SavedQuery[] };
@@ -236,6 +239,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
 
       saveSettings: (settings: AppSettings) => {
         dbSaveSettings(settings);
+        syncTray(settings.tray_enabled);
         return { success: true };
       },
 
@@ -268,6 +272,8 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       cancelCommand: ({ requestId }) => ({ success: cancelCommand(requestId) }),
 
       getMetaCLIInfo: async () => getMetaCLIInfo(),
+
+      installMetaCLI: async () => installMetaCLI(),
 
       listCommandRoutes: () => ROUTES,
 
@@ -357,13 +363,32 @@ ApplicationMenu.setApplicationMenu([
 
 // ── Tray ─────────────────────────────────────────────────
 
-const tray = new Tray({ title: "MM" });
-tray.setMenu([
-  { type: "normal", label: "Show Window", action: "show-window" },
-  { type: "normal", label: "Validate Auth", action: "validate-auth" },
-  { type: "divider" },
-  { type: "normal", label: "Quit", action: "quit" },
-]);
+let tray: Tray | null = null;
+
+function enableTray(): void {
+  if (tray) return;
+  tray = new Tray({ title: "MM" });
+  tray.setMenu([
+    { type: "normal", label: "Show Window", action: "show-window" },
+    { type: "normal", label: "Validate Auth", action: "validate-auth" },
+    { type: "divider" },
+    { type: "normal", label: "Quit", action: "quit" },
+  ]);
+}
+
+function disableTray(): void {
+  if (!tray) return;
+  tray.remove();
+  tray = null;
+}
+
+function syncTray(enabled: boolean): void {
+  if (enabled) enableTray();
+  else disableTray();
+}
+
+// Initialize tray based on saved setting
+syncTray(dbGetSettings().tray_enabled);
 
 // ── Window ───────────────────────────────────────────────
 

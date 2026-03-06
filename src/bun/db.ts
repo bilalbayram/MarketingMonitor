@@ -419,6 +419,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   metacli_path: "meta",
   default_profile: "default",
   theme: "auto",
+  tray_enabled: false,
   sidebar_collapsed: false,
   last_ad_account_by_profile: {},
 };
@@ -433,6 +434,7 @@ export function getSettings(): AppSettings {
     default_profile: map.default_profile ?? DEFAULT_SETTINGS.default_profile,
     theme: (map.theme as "auto" | "light" | "dark") ?? DEFAULT_SETTINGS.theme,
     sidebar_collapsed: map.sidebar_collapsed === "true" ? true : DEFAULT_SETTINGS.sidebar_collapsed,
+    tray_enabled: map.tray_enabled === "true" ? true : DEFAULT_SETTINGS.tray_enabled,
     last_ad_account_by_profile: parseJsonRecord(
       map.last_ad_account_by_profile,
       DEFAULT_SETTINGS.last_ad_account_by_profile
@@ -447,6 +449,7 @@ export function saveSettings(settings: AppSettings): void {
     stmt.run("default_profile", settings.default_profile);
     stmt.run("theme", settings.theme);
     stmt.run("sidebar_collapsed", String(settings.sidebar_collapsed));
+    stmt.run("tray_enabled", String(settings.tray_enabled));
     stmt.run("last_ad_account_by_profile", JSON.stringify(settings.last_ad_account_by_profile ?? {}));
   });
   txn();
