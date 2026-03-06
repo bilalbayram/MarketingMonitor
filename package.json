@@ -2,11 +2,15 @@
 	"name": "marketing-monitor",
 	"version": "0.1.0",
 	"type": "module",
-	"description": "Marketing Monitor: Native desktop GUI for meta-marketing-cli",
+	"description": "Marketing Monitor: Native desktop GUI for metacli",
+	"license": "MIT",
 	"scripts": {
 		"start": "electrobun dev",
 		"dev": "electrobun dev --watch",
-		"build:canary": "electrobun build --env=canary"
+		"build": "electrobun build",
+		"build:canary": "electrobun build --env=canary",
+		"build:release": "electrobun build --env=stable",
+		"typecheck": "bunx tsc --noEmit"
 	},
 	"dependencies": {
 		"electrobun": "1.14.4"

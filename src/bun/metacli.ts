@@ -1,10 +1,145 @@
-import type { CommandRequest, CommandResult, StandardEnvelope, StreamLine } from "../shared/types";
-import { getSettings } from "./db";
+import { existsSync } from "fs";
+import { isAbsolute, join } from "path";
+import type {
+  CommandRequest,
+  CommandResult,
+  MetaCLIInfo,
+  MetaCLIInstallResult,
+  StandardEnvelope,
+  StreamLine,
+} from "../shared/types";
+import { getSettings, saveSettings } from "./db";
 
 const runningProcesses = new Map<string, { proc: ReturnType<typeof Bun.spawn>; aborted: boolean }>();
+const DEFAULT_META_PATH = "meta";
+const METACLI_INSTALL_TARGET = "github.com/bilalbayram/metacli/cmd/meta@latest";
 
 function generateRequestId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+}
+
+function getHomeDir(): string {
+  return Bun.env["HOME"] || process.env["HOME"] || "";
+}
+
+function normalizeConfiguredPath(rawPath: string | null | undefined): string {
+  const value = (rawPath ?? "").trim();
+  if (!value) return DEFAULT_META_PATH;
+  if (value === "~") return getHomeDir() || value;
+  if (value.startsWith("~/")) return join(getHomeDir(), value.slice(2));
+  return value;
+}
+
+function isDefaultMetaPath(rawPath: string | null | undefined): boolean {
+  const value = (rawPath ?? "").trim();
+  return value === "" || value === DEFAULT_META_PATH;
+}
+
+function uniquePaths(values: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const output: string[] = [];
+
+  for (const value of values) {
+    const normalized = value?.trim();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    output.push(normalized);
+  }
+
+  return output;
+}
+
+async function runLoginShell(command: string): Promise<{
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}> {
+  const shellPath = Bun.which("zsh") || "/bin/zsh";
+  const proc = Bun.spawn([shellPath, "-lc", command], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, HOME: getHomeDir() || process.env["HOME"] || "" },
+  });
+
+  const [stdout, stderr] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  await proc.exited;
+
+  return {
+    exitCode: proc.exitCode ?? 1,
+    stdout: stdout.trim(),
+    stderr: stderr.trim(),
+  };
+}
+
+async function resolveMetaPathFromShell(): Promise<string | null> {
+  const result = await runLoginShell("command -v meta 2>/dev/null || true");
+  const path = result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+
+  return path || null;
+}
+
+async function getGoMetaPathCandidates(): Promise<string[]> {
+  const homeDir = getHomeDir();
+  const shellMetaPath = await resolveMetaPathFromShell();
+  const goEnvResult = await runLoginShell("go env GOBIN GOPATH 2>/dev/null || true");
+  const [goBin, goPath] = goEnvResult.stdout
+    .split("\n")
+    .map((line) => line.trim());
+
+  return uniquePaths([
+    shellMetaPath,
+    goBin ? join(goBin, "meta") : null,
+    goPath ? join(goPath, "bin", "meta") : null,
+    homeDir ? join(homeDir, "go", "bin", "meta") : null,
+  ]);
+}
+
+async function resolveMetaPath(preferredPath?: string): Promise<string> {
+  const configuredPath = normalizeConfiguredPath(preferredPath ?? getSettings().metacli_path);
+
+  if (!isDefaultMetaPath(preferredPath ?? getSettings().metacli_path)) {
+    return configuredPath;
+  }
+
+  const candidates = await getGoMetaPathCandidates();
+  const existingCandidate = candidates.find((candidate) => isAbsolute(candidate) && existsSync(candidate));
+  return existingCandidate || configuredPath;
+}
+
+async function getMetaVersion(metaPath: string): Promise<string | undefined> {
+  try {
+    const proc = Bun.spawn([metaPath, "-v"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env },
+    });
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    await proc.exited;
+
+    if (proc.exitCode !== 0) return undefined;
+    return stdout.trim() || stderr.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function shouldPersistResolvedMetaPath(currentPath: string | null | undefined, resolvedPath: string): boolean {
+  return isAbsolute(resolvedPath) && (isDefaultMetaPath(currentPath) || normalizeConfiguredPath(currentPath) !== resolvedPath);
+}
+
+function syncResolvedMetaPath(resolvedPath: string): void {
+  const settings = getSettings();
+  if (!shouldPersistResolvedMetaPath(settings.metacli_path, resolvedPath)) return;
+  saveSettings({ ...settings, metacli_path: resolvedPath });
 }
 
 function buildArgv(request: CommandRequest, metaPath: string): string[] {
@@ -83,7 +218,7 @@ export type ExecuteOptions = {
 export async function executeCommand(opts: ExecuteOptions): Promise<CommandResult> {
   const { request, stream } = opts;
   const settings = getSettings();
-  const metaPath = settings.metacli_path || "meta";
+  const metaPath = await resolveMetaPath(settings.metacli_path);
   const requestId = generateRequestId();
   const argv = buildArgv(request, metaPath);
 
@@ -246,38 +381,70 @@ export function cancelCommand(requestId: string): boolean {
   return true;
 }
 
-export async function getMetaCLIInfo(): Promise<{
-  path: string;
-  available: boolean;
-  version?: string;
-}> {
+export async function getMetaCLIInfo(): Promise<MetaCLIInfo> {
   const settings = getSettings();
-  const metaPath = settings.metacli_path || "meta";
+  const metaPath = await resolveMetaPath(settings.metacli_path);
+  const version = await getMetaVersion(metaPath);
 
-  try {
-    const proc = Bun.spawn([metaPath, "-v"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    await proc.exited;
-
-    if (proc.exitCode === 0) {
-      const version = stdout.trim() || stderr.trim() || undefined;
-      return { path: metaPath, available: true, version };
-    }
-    return { path: metaPath, available: false };
-  } catch {
-    return { path: metaPath, available: false };
+  if (version) {
+    syncResolvedMetaPath(metaPath);
+    return { path: metaPath, available: true, version };
   }
+
+  return { path: metaPath, available: false };
 }
 
-export async function listMetaProfiles(metaPath: string): Promise<string[]> {
+export async function installMetaCLI(): Promise<MetaCLIInstallResult> {
+  const configuredPath = normalizeConfiguredPath(getSettings().metacli_path);
+  const goBinaryCheck = await runLoginShell("command -v go >/dev/null 2>&1");
+
+  if (goBinaryCheck.exitCode !== 0) {
+    return {
+      success: false,
+      available: false,
+      path: configuredPath,
+      message: "Go is required to install metacli. Install Go on this Mac, then retry.",
+    };
+  }
+
+  const installResult = await runLoginShell(`go install ${METACLI_INSTALL_TARGET}`);
+  if (installResult.exitCode !== 0) {
+    return {
+      success: false,
+      available: false,
+      path: configuredPath,
+      message:
+        installResult.stderr ||
+        installResult.stdout ||
+        `Failed to install metacli with "go install ${METACLI_INSTALL_TARGET}".`,
+    };
+  }
+
+  const cliInfo = await getMetaCLIInfo();
+  if (!cliInfo.available) {
+    return {
+      success: false,
+      available: false,
+      path: cliInfo.path,
+      message: "metacli installed, but Marketing Monitor could not resolve the binary path automatically.",
+    };
+  }
+
+  return {
+    success: true,
+    available: true,
+    path: cliInfo.path,
+    version: cliInfo.version,
+    message: cliInfo.version
+      ? `metacli ${cliInfo.version} is ready at ${cliInfo.path}.`
+      : `metacli is ready at ${cliInfo.path}.`,
+  };
+}
+
+export async function listMetaProfiles(metaPath?: string): Promise<string[]> {
   try {
-    const proc = Bun.spawn([metaPath, "auth", "list", "--output", "json"], {
+    const resolvedMetaPath = await resolveMetaPath(metaPath);
+    const proc = Bun.spawn([resolvedMetaPath, "auth", "list", "--output", "json"], {
       stdout: "pipe",
       stderr: "pipe",
       env: { ...process.env },
