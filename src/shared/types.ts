@@ -156,6 +156,6 @@ export type SavedQuery = {
 export type AppSettings = {
   metacli_path: string;
   default_profile: string;
-  theme: "light" | "dark";
+  theme: "auto" | "light" | "dark";
   sidebar_collapsed: boolean;
 };
