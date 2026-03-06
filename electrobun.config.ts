@@ -20,6 +20,7 @@ export default {
 			"src/mainview/index.css": "views/mainview/index.css",
 		},
 		mac: {
+			icons: "icon.iconset",
 			bundleCEF: false,
 		},
 		linux: {
