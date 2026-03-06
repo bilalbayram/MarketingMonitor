@@ -4,12 +4,14 @@ import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
+import { getSelectedIgUserId, getIgAccounts } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
 // ── Tab definitions ──────────────────────────────────────
 
 const TABS = [
+  { id: "posts", label: "Posts" },
   { id: "upload", label: "Upload Media" },
   { id: "status", label: "Media Status" },
   { id: "publish", label: "Publish" },
@@ -33,7 +35,7 @@ export function renderInstagramPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
-  let activeTab: TabId = "upload";
+  let activeTab: TabId = "posts";
   let activePublishSubTab: PublishSubTabId = "feed";
 
   // Root structure
@@ -85,6 +87,9 @@ export function renderInstagramPanel(
     resultArea.innerHTML = "";
 
     switch (activeTab) {
+      case "posts":
+        renderPostsTab();
+        break;
       case "upload":
         renderUploadTab();
         break;
@@ -103,14 +108,133 @@ export function renderInstagramPanel(
     }
   }
 
+  // ── Posts tab ──────────────────────────────────────────
+
+  function renderPostsTab(): void {
+    const igAccounts = getIgAccounts();
+
+    if (igAccounts.length === 0) {
+      const msg = document.createElement("div");
+      msg.className = "text-muted mt-md";
+      msg.innerHTML = `No Instagram accounts connected. Use <strong>Auth &gt; Discover</strong> to link your IG accounts, then restart the app.`;
+      contentArea.appendChild(msg);
+      return;
+    }
+
+    const postsGrid = document.createElement("div");
+    postsGrid.className = "ig-posts-grid mt-md";
+    postsGrid.style.cssText = "display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px;";
+    contentArea.appendChild(postsGrid);
+
+    const loadingEl = document.createElement("div");
+    loadingEl.className = "flex items-center gap-sm mt-sm";
+    loadingEl.innerHTML = `<div class="spinner"></div><span class="text-muted">Loading posts...</span>`;
+    contentArea.appendChild(loadingEl);
+
+    (async () => {
+      let totalPosts = 0;
+
+      for (const igAcct of igAccounts) {
+        try {
+          const result = await executeFn({
+            commandPath: ["api", "get"],
+            args: [`/${igAcct.id}/media`],
+            flags: { fields: "id,caption,media_type,media_url,thumbnail_url,timestamp,permalink" },
+          });
+
+          const data = getData(result);
+          const posts: any[] = Array.isArray(data) ? data : data?.data ? (Array.isArray(data.data) ? data.data : [data.data]) : data ? [data] : [];
+
+          for (const post of posts) {
+            totalPosts++;
+            const card = document.createElement("div");
+            card.style.cssText = `
+              background: var(--bg-surface);
+              border: 1px solid var(--border-subtle);
+              border-radius: var(--radius-lg);
+              overflow: hidden;
+              transition: all 150ms ease;
+              cursor: pointer;
+            `;
+            card.addEventListener("mouseenter", () => { card.style.borderColor = "var(--accent)"; card.style.transform = "translateY(-1px)"; });
+            card.addEventListener("mouseleave", () => { card.style.borderColor = "var(--border-subtle)"; card.style.transform = ""; });
+
+            // Thumbnail
+            const thumbUrl = post.thumbnail_url || post.media_url;
+            if (thumbUrl) {
+              const img = document.createElement("img");
+              img.src = thumbUrl;
+              img.alt = post.caption?.substring(0, 50) || "Post";
+              img.style.cssText = "width: 100%; height: 180px; object-fit: cover; display: block;";
+              img.onerror = () => { img.style.display = "none"; };
+              card.appendChild(img);
+            }
+
+            // Info section
+            const info = document.createElement("div");
+            info.style.cssText = "padding: 10px 12px;";
+
+            // Account badge
+            const badge = document.createElement("div");
+            badge.style.cssText = "font-size: 11px; color: var(--accent); font-weight: 600; margin-bottom: 4px;";
+            badge.textContent = `@${igAcct.username || igAcct.id}`;
+            info.appendChild(badge);
+
+            // Caption preview
+            if (post.caption) {
+              const captionEl = document.createElement("div");
+              captionEl.style.cssText = "font-size: 12px; color: var(--text-secondary); line-height: 1.4; max-height: 40px; overflow: hidden; text-overflow: ellipsis;";
+              captionEl.textContent = post.caption.substring(0, 100);
+              info.appendChild(captionEl);
+            }
+
+            // Meta row
+            const meta = document.createElement("div");
+            meta.style.cssText = "display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; color: var(--text-muted);";
+
+            const typeEl = document.createElement("span");
+            typeEl.textContent = post.media_type || "";
+            meta.appendChild(typeEl);
+
+            if (post.timestamp) {
+              const timeEl = document.createElement("span");
+              timeEl.textContent = new Date(post.timestamp).toLocaleDateString();
+              meta.appendChild(timeEl);
+            }
+
+            info.appendChild(meta);
+            card.appendChild(info);
+
+            // Click to open permalink
+            if (post.permalink) {
+              card.addEventListener("click", () => {
+                window.open(post.permalink, "_blank");
+              });
+            }
+
+            postsGrid.appendChild(card);
+          }
+        } catch {
+          // Skip failed account
+        }
+      }
+
+      loadingEl.remove();
+
+      if (totalPosts === 0) {
+        const empty = document.createElement("div");
+        empty.className = "text-muted mt-sm";
+        empty.textContent = "No posts found from connected Instagram accounts.";
+        contentArea.appendChild(empty);
+      }
+    })();
+  }
+
   // ── Upload Media tab ───────────────────────────────────
 
   function renderUploadTab(): void {
     const form = document.createElement("div");
     form.className = "command-form";
-
-    const igUserIdInput = createInput("IG User ID", "IG User ID");
-    form.appendChild(labeled("IG User ID", igUserIdInput));
 
     const mediaUrlInput = createInput("Media URL", "https://...");
     form.appendChild(labeled("Media URL", mediaUrlInput, true));
@@ -153,7 +277,7 @@ export function renderInstagramPanel(
 
     executeBtn.addEventListener("click", async () => {
       const flags: Record<string, string | boolean> = {};
-      const igUserId = igUserIdInput.value.trim();
+      const igUserId = getSelectedIgUserId();
       if (igUserId) flags["ig-user-id"] = igUserId;
       const mediaUrl = mediaUrlInput.value.trim();
       if (mediaUrl) flags["media-url"] = mediaUrl;
@@ -253,9 +377,6 @@ export function renderInstagramPanel(
       const form = document.createElement("div");
       form.className = "command-form";
 
-      const igUserIdInput = createInput("IG User ID", "IG User ID");
-      form.appendChild(labeled("IG User ID", igUserIdInput));
-
       const mediaUrlLabel = activePublishSubTab === "reel" ? "Video URL" : "Media URL";
       const mediaUrlInput = createInput(mediaUrlLabel, "https://...");
       form.appendChild(labeled(mediaUrlLabel, mediaUrlInput, true));
@@ -314,7 +435,7 @@ export function renderInstagramPanel(
 
       publishBtn.addEventListener("click", async () => {
         const flags: Record<string, string | boolean> = {};
-        const igUserId = igUserIdInput.value.trim();
+        const igUserId = getSelectedIgUserId();
         if (igUserId) flags["ig-user-id"] = igUserId;
         const mediaUrl = mediaUrlInput.value.trim();
         if (mediaUrl) flags["media-url"] = mediaUrl;
