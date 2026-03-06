@@ -1,5 +1,16 @@
 import Electrobun, { Electroview } from "electrobun/view";
 import type {
+  AIAuthInfo,
+  AIChatCreateConversationParams,
+  AIChatDeleteConversationParams,
+  AIChatEvent,
+  AIChatGetConversationParams,
+  AIChatRenameConversationParams,
+  AIChatRespondToApprovalParams,
+  AIChatSendMessageParams,
+  AIChatSendMessageResult,
+  AIConversation,
+  AIConversationWithMessages,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -17,9 +28,10 @@ import { renderResult } from "./components/result-panel";
 import { isSuccess, getErrorMessage } from "./components/result-normalizers";
 import { updateStatusProfile, updateStatusCliVersion, updateStatusFromResult, clearStatus } from "./components/status-bar";
 import { showToast } from "./components/toast";
-import { showInputModal } from "./components/modal";
+import { showInputModal, showModal } from "./components/modal";
 import {
   getActiveProfile,
+  getSelectedAdAccountId,
   setAdAccounts,
   setIgAccounts,
   setProfiles,
@@ -46,6 +58,7 @@ import { renderLintPanel } from "./panels/lint";
 import { renderChangelogPanel } from "./panels/changelog";
 import { renderDoctorPanel } from "./panels/doctor";
 import { renderPluginsPanel } from "./panels/plugins";
+import { initAIChatDrawer } from "./panels/ai-chat";
 import { parseAuthProfiles, resolveDefaultProfile, type AuthProfileSummary } from "./lib/profile-utils";
 
 // ── RPC Types (webview side) ─────────────────────────────
@@ -69,13 +82,28 @@ type MarketingMonitorRPC = {
       deleteSavedQuery: { params: { id: number }; response: { success: boolean } };
       getCachedResult: { params: { request: CommandRequest }; response: CommandResult | null };
       getMediaAsset: { params: { url: string }; response: { dataUrl: string | null; cached: boolean } };
+      aiChatSendMessage: { params: AIChatSendMessageParams; response: AIChatSendMessageResult };
+      aiChatCancelTurn: { params: { turnId: string }; response: { success: boolean } };
+      aiChatListConversations: { params: {}; response: AIConversation[] };
+      aiChatGetConversation: { params: AIChatGetConversationParams; response: AIConversationWithMessages | null };
+      aiChatCreateConversation: { params: AIChatCreateConversationParams; response: AIConversation };
+      aiChatRenameConversation: { params: AIChatRenameConversationParams; response: AIConversation | null };
+      aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
+      aiGetAuthInfo: { params: {}; response: AIAuthInfo };
+      aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };
+      aiClearAuth: { params: {}; response: { success: boolean } };
     };
+    messages: {};
+  };
+  webview: {
+    requests: {};
     messages: {
       commandOutput: { requestId: string; line: string };
       commandComplete: { requestId: string; result: CommandResult };
+      aiChatEvent: AIChatEvent;
     };
   };
-  webview: { requests: {}; messages: {} };
 };
 
 // ── Init ─────────────────────────────────────────────────
@@ -110,6 +138,15 @@ const mainBody = document.getElementById("main-body")!;
 const breadcrumb = document.getElementById("breadcrumb")!;
 const welcomePanel = document.getElementById("welcome-panel")!;
 const welcomeGrid = document.getElementById("welcome-grid")!;
+
+const aiChatDrawer = initAIChatDrawer({
+  rpc: electrobun.rpc!,
+  showToast,
+  showInputModal,
+  showConfirmModal: showModal,
+  getProfileName: () => getActiveProfile(),
+  getAccountId: () => getSelectedAdAccountId(),
+});
 
 function applyThemePreference(): void {
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -540,8 +577,33 @@ async function boot() {
   }
 
   document.getElementById("btn-settings")!.addEventListener("click", showSettings);
+  document.getElementById("btn-ai-chat")!.addEventListener("click", () => {
+    aiChatDrawer.toggle();
+  });
   document.getElementById("btn-history")!.addEventListener("click", showHistory);
   document.getElementById("btn-save-query")!.addEventListener("click", handleSaveQuery);
+  document.addEventListener("keydown", handleGlobalKeydown);
+  void aiChatDrawer.boot();
+}
+
+function handleGlobalKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  const isEditableTarget =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    Boolean(target?.closest("[contenteditable='true']"));
+
+  const modalOpen = document.getElementById("modal-overlay")?.style.display === "flex";
+  if (modalOpen) return;
+
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    aiChatDrawer.toggle();
+    return;
+  }
+
+  if (isEditableTarget) return;
 }
 
 // ── Welcome Grid ─────────────────────────────────────────

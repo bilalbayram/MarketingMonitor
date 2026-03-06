@@ -8,6 +8,15 @@ import {
 } from "electrobun/bun";
 import { join } from "path";
 import type {
+  AIAuthInfo,
+  AIChatCreateConversationParams,
+  AIChatDeleteConversationParams,
+  AIChatEvent,
+  AIChatGetConversationParams,
+  AIChatRenameConversationParams,
+  AIChatRespondToApprovalParams,
+  AIChatSendMessageParams,
+  AIChatSendMessageResult,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -36,6 +45,18 @@ import {
 } from "./db";
 import { executeCommand, cancelCommand, getMetaCLIInfo, installMetaCLI, listMetaProfiles } from "./metacli";
 import { existsSync, mkdirSync, unlinkSync } from "fs";
+import {
+  cancelAIChatTurn,
+  createEmptyAIConversation,
+  deleteAIChatConversation,
+  getAIChatConversation,
+  getAIChatConversations,
+  renameAIChatConversation,
+  respondToAIApproval,
+  sendAIChatMessage,
+  setAIChatEventEmitter,
+} from "./ai";
+import { clearAIAuth, getAIAuthInfo, saveAIApiKey } from "./ai-auth";
 
 // Initialize database
 initDB();
@@ -189,13 +210,28 @@ type MarketingMonitorRPC = {
       deleteSavedQuery: { params: { id: number }; response: { success: boolean } };
       getCachedResult: { params: { request: CommandRequest }; response: CommandResult | null };
       getMediaAsset: { params: { url: string }; response: { dataUrl: string | null; cached: boolean } };
+      aiChatSendMessage: { params: AIChatSendMessageParams; response: AIChatSendMessageResult };
+      aiChatCancelTurn: { params: { turnId: string }; response: { success: boolean } };
+      aiChatListConversations: { params: {}; response: ReturnType<typeof getAIChatConversations> };
+      aiChatGetConversation: { params: AIChatGetConversationParams; response: ReturnType<typeof getAIChatConversation> };
+      aiChatCreateConversation: { params: AIChatCreateConversationParams; response: ReturnType<typeof createEmptyAIConversation> };
+      aiChatRenameConversation: { params: AIChatRenameConversationParams; response: ReturnType<typeof renameAIChatConversation> };
+      aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
+      aiGetAuthInfo: { params: {}; response: AIAuthInfo };
+      aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
+      aiClearAuth: { params: {}; response: { success: boolean } };
     };
+    messages: {};
+  }>;
+  webview: RPCSchema<{
+    requests: {};
     messages: {
       commandOutput: { requestId: string; line: string };
       commandComplete: { requestId: string; result: CommandResult };
+      aiChatEvent: AIChatEvent;
     };
   }>;
-  webview: RPCSchema<{ requests: {}; messages: {} }>;
 };
 
 // ── RPC Handlers ─────────────────────────────────────────
@@ -316,6 +352,34 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       getMediaAsset: async ({ url }) => {
         return getMediaAsset(url);
       },
+
+      aiChatSendMessage: (params) => sendAIChatMessage(params),
+
+      aiChatCancelTurn: ({ turnId }) => cancelAIChatTurn(turnId),
+
+      aiChatListConversations: () => getAIChatConversations(),
+
+      aiChatGetConversation: ({ conversationId }) => getAIChatConversation(conversationId),
+
+      aiChatCreateConversation: (params) => createEmptyAIConversation(params),
+
+      aiChatRenameConversation: ({ conversationId, title }) =>
+        renameAIChatConversation(conversationId, title),
+
+      aiChatDeleteConversation: ({ conversationId }) => ({
+        success: deleteAIChatConversation(conversationId),
+      }),
+
+      aiChatRespondToApproval: (params) => respondToAIApproval(params),
+
+      aiGetAuthInfo: () => getAIAuthInfo(),
+
+      aiSaveApiKey: (params) => saveAIApiKey(params),
+
+      aiClearAuth: () => {
+        clearAIAuth();
+        return { success: true };
+      },
     },
     messages: {},
   },
@@ -392,7 +456,9 @@ syncTray(dbGetSettings().tray_enabled);
 
 // ── Window ───────────────────────────────────────────────
 
-const mainWindow = new BrowserWindow({
+let mainWindow: BrowserWindow<typeof marketingMonitorRPC>;
+
+mainWindow = new BrowserWindow({
   title: "Marketing Monitor",
   url: "views://mainview/index.html",
   rpc: marketingMonitorRPC,
@@ -402,6 +468,10 @@ const mainWindow = new BrowserWindow({
     x: 100,
     y: 100,
   },
+});
+
+setAIChatEventEmitter((event) => {
+  mainWindow?.webview?.rpc?.send.aiChatEvent(event);
 });
 
 console.log("Marketing Monitor started!");

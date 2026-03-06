@@ -175,3 +175,5 @@ export type MetaCLIInstallResult = {
   version?: string;
   message: string;
 };
+
+export * from "./ai-types";

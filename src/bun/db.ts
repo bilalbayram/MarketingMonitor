@@ -2,7 +2,21 @@ import { Database } from "bun:sqlite";
 import { Utils } from "electrobun/bun";
 import { join } from "path";
 import { mkdirSync, existsSync } from "fs";
-import type { HistoryEntry, SavedQuery, AppSettings, CommandRequest, CommandResult } from "../shared/types";
+import type {
+  AIAuthInfo,
+  AIChatMessage,
+  AIConversation,
+  AIConversationWithMessages,
+  AIMessageKind,
+  AIMessageRole,
+  AIMessageStatus,
+  AISaveApiKeyParams,
+  HistoryEntry,
+  SavedQuery,
+  AppSettings,
+  CommandRequest,
+  CommandResult,
+} from "../shared/types";
 
 const dataDir = Utils.paths.userData;
 const DB_PATH = join(dataDir, "marketing-monitor.db");
@@ -21,19 +35,15 @@ export function initDB(): Database {
 }
 
 function migrate() {
-  // Track schema version to handle table changes across app revisions.
-  const SCHEMA_VERSION = 2;
+  const SCHEMA_VERSION = 3;
   db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-  const versionRow = db.query<{ value: string }, []>(`SELECT value FROM schema_meta WHERE key = 'version'`).get();
-  const currentVersion = versionRow ? parseInt(versionRow.value, 10) : 0;
+  ensureBaseSchema();
+  ensureAIChatSchema();
+  expirePendingAIApprovals();
+  db.run(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`, [String(SCHEMA_VERSION)]);
+}
 
-  if (currentVersion < SCHEMA_VERSION) {
-    // Recreate tables when the stored schema is incompatible.
-    db.exec(`DROP TABLE IF EXISTS command_history`);
-    db.exec(`DROP TABLE IF EXISTS result_cache`);
-    db.exec(`DROP TABLE IF EXISTS saved_queries`);
-  }
-
+function ensureBaseSchema(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS command_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,8 +99,52 @@ function migrate() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+  `);
+}
 
-    INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '${SCHEMA_VERSION}');
+function ensureAIChatSchema(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ai_provider_auth (
+      provider_name TEXT PRIMARY KEY,
+      base_url TEXT NOT NULL,
+      model TEXT NOT NULL,
+      auth_type TEXT NOT NULL,
+      api_key TEXT,
+      payload_json TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_chat_conversations (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      provider_base_url TEXT NOT NULL,
+      model TEXT NOT NULL,
+      profile_name TEXT,
+      account_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_message_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_chat_messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      turn_id TEXT,
+      sequence INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      text TEXT,
+      json_payload TEXT,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (conversation_id) REFERENCES ai_chat_conversations(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation_sequence
+      ON ai_chat_messages(conversation_id, sequence);
+
+    CREATE INDEX IF NOT EXISTS idx_chat_conversations_updated_at
+      ON ai_chat_conversations(updated_at);
   `);
 }
 
@@ -325,6 +379,384 @@ export function setMediaCacheEntry(
   );
 }
 
+type AIProviderAuthRow = {
+  provider_name: string;
+  base_url: string;
+  model: string;
+  auth_type: string;
+  api_key: string | null;
+  payload_json: string | null;
+  updated_at: string;
+};
+
+type AIConversationRow = {
+  id: string;
+  title: string;
+  provider_base_url: string;
+  model: string;
+  profile_name: string | null;
+  account_id: string | null;
+  created_at: string;
+  updated_at: string;
+  last_message_at: string;
+};
+
+type AIMessageRow = {
+  id: string;
+  conversation_id: string;
+  turn_id: string | null;
+  sequence: number;
+  role: string;
+  kind: string;
+  text: string | null;
+  json_payload: string | null;
+  status: string;
+  created_at: string;
+};
+
+function rowToAIConversation(row: AIConversationRow): AIConversation {
+  return {
+    id: row.id,
+    title: row.title,
+    providerBaseUrl: row.provider_base_url,
+    model: row.model,
+    profileName: row.profile_name,
+    accountId: row.account_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastMessageAt: row.last_message_at,
+  };
+}
+
+function rowToAIChatMessage(row: AIMessageRow): AIChatMessage {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    turnId: row.turn_id,
+    sequence: row.sequence,
+    role: row.role as AIMessageRole,
+    kind: row.kind as AIMessageKind,
+    text: row.text,
+    jsonPayload: parseJsonValue(row.json_payload, null),
+    status: row.status as AIMessageStatus,
+    createdAt: row.created_at,
+  };
+}
+
+function nextAIMessageSequence(conversationId: string): number {
+  const row = db
+    .query<{ next_sequence: number }, [string]>(
+      `SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence
+       FROM ai_chat_messages
+       WHERE conversation_id = ?`
+    )
+    .get(conversationId);
+
+  return row?.next_sequence ?? 1;
+}
+
+function touchAIConversation(conversationId: string, at: string): void {
+  db.run(
+    `UPDATE ai_chat_conversations
+     SET updated_at = ?, last_message_at = ?
+     WHERE id = ?`,
+    [at, at, conversationId]
+  );
+}
+
+function expirePendingAIApprovals(): void {
+  db.run(
+    `UPDATE ai_chat_messages
+     SET status = 'expired'
+     WHERE kind = 'approval' AND status = 'pending'`
+  );
+}
+
+export function getStoredAIAuthInfo(): AIAuthInfo | null {
+  const row = db
+    .query<AIProviderAuthRow, []>(
+      `SELECT provider_name, base_url, model, auth_type, api_key, payload_json, updated_at
+       FROM ai_provider_auth
+       ORDER BY updated_at DESC
+       LIMIT 1`
+    )
+    .get();
+
+  if (!row) return null;
+
+  return {
+    providerName: row.provider_name,
+    baseUrl: row.base_url,
+    model: row.model,
+    authType: row.auth_type as AIAuthInfo["authType"],
+    hasApiKey: Boolean(row.api_key),
+    updatedAt: row.updated_at,
+  };
+}
+
+export function getStoredAIApiKey(): string | null {
+  const row = db
+    .query<{ api_key: string | null }, []>(
+      `SELECT api_key
+       FROM ai_provider_auth
+       ORDER BY updated_at DESC
+       LIMIT 1`
+    )
+    .get();
+
+  return row?.api_key ?? null;
+}
+
+export function saveAIAuthInfo(params: AISaveApiKeyParams): AIAuthInfo {
+  const providerName = params.providerName?.trim() || "OpenAI-compatible";
+  const baseUrl = params.baseUrl.trim();
+  const model = params.model.trim();
+  const apiKey = params.apiKey.trim() || getStoredAIApiKey() || "";
+  const updatedAt = new Date().toISOString();
+
+  if (!apiKey) {
+    throw new Error("Provide an API key before saving AI provider settings.");
+  }
+
+  db.run(`DELETE FROM ai_provider_auth`);
+  db.run(
+    `INSERT INTO ai_provider_auth (provider_name, base_url, model, auth_type, api_key, payload_json, updated_at)
+     VALUES (?, ?, ?, 'api_key', ?, NULL, ?)`,
+    [providerName, baseUrl, model, apiKey, updatedAt]
+  );
+
+  return {
+    providerName,
+    baseUrl,
+    model,
+    authType: "api_key",
+    hasApiKey: true,
+    updatedAt,
+  };
+}
+
+export function clearAIAuthInfo(): void {
+  db.run(`DELETE FROM ai_provider_auth`);
+}
+
+export function listAIConversations(): AIConversation[] {
+  return db
+    .query<AIConversationRow, []>(
+      `SELECT id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
+       FROM ai_chat_conversations
+       ORDER BY updated_at DESC`
+    )
+    .all()
+    .map(rowToAIConversation);
+}
+
+export function getAIConversation(conversationId: string): AIConversation | null {
+  const row = db
+    .query<AIConversationRow, [string]>(
+      `SELECT id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
+       FROM ai_chat_conversations
+       WHERE id = ?`
+    )
+    .get(conversationId);
+
+  return row ? rowToAIConversation(row) : null;
+}
+
+export function getAIConversationMessages(conversationId: string, limit?: number): AIChatMessage[] {
+  const effectiveLimit = limit ?? 500;
+  return db
+    .query<AIMessageRow, [string, number]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE conversation_id = ?
+       ORDER BY sequence ASC
+       LIMIT ?`
+    )
+    .all(conversationId, effectiveLimit)
+    .map(rowToAIChatMessage);
+}
+
+export function getRecentAIConversationMessages(
+  conversationId: string,
+  limit: number
+): AIChatMessage[] {
+  const rows = db
+    .query<AIMessageRow, [string, number]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE conversation_id = ?
+       ORDER BY sequence DESC
+       LIMIT ?`
+    )
+    .all(conversationId, limit);
+
+  return rows.reverse().map(rowToAIChatMessage);
+}
+
+export function getAIConversationBundle(conversationId: string): AIConversationWithMessages | null {
+  const conversation = getAIConversation(conversationId);
+  if (!conversation) return null;
+
+  return {
+    conversation,
+    messages: getAIConversationMessages(conversationId),
+  };
+}
+
+export function createAIConversation(params: {
+  title: string;
+  providerBaseUrl: string;
+  model: string;
+  profileName?: string | null;
+  accountId?: string | null;
+}): AIConversation {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.run(
+    `INSERT INTO ai_chat_conversations (
+      id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      params.title,
+      params.providerBaseUrl,
+      params.model,
+      params.profileName ?? null,
+      params.accountId ?? null,
+      now,
+      now,
+      now,
+    ]
+  );
+
+  return getAIConversation(id)!;
+}
+
+export function renameAIConversation(conversationId: string, title: string): AIConversation | null {
+  const trimmedTitle = title.trim();
+  if (!trimmedTitle) return getAIConversation(conversationId);
+
+  const now = new Date().toISOString();
+  db.run(
+    `UPDATE ai_chat_conversations
+     SET title = ?, updated_at = ?
+     WHERE id = ?`,
+    [trimmedTitle, now, conversationId]
+  );
+
+  return getAIConversation(conversationId);
+}
+
+export function deleteAIConversation(conversationId: string): boolean {
+  const result = db.run(`DELETE FROM ai_chat_conversations WHERE id = ?`, [conversationId]);
+  return result.changes > 0;
+}
+
+export function createAIMessage(params: {
+  conversationId: string;
+  turnId?: string | null;
+  role: AIMessageRole;
+  kind: AIMessageKind;
+  text?: string | null;
+  jsonPayload?: unknown;
+  status: AIMessageStatus;
+  createdAt?: string;
+  id?: string;
+  touchConversation?: boolean;
+}): AIChatMessage {
+  const id = params.id ?? crypto.randomUUID();
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const sequence = nextAIMessageSequence(params.conversationId);
+
+  db.run(
+    `INSERT INTO ai_chat_messages (
+      id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      params.conversationId,
+      params.turnId ?? null,
+      sequence,
+      params.role,
+      params.kind,
+      params.text ?? null,
+      params.jsonPayload === undefined ? null : JSON.stringify(params.jsonPayload),
+      params.status,
+      createdAt,
+    ]
+  );
+
+  if (params.touchConversation !== false) {
+    touchAIConversation(params.conversationId, createdAt);
+  }
+
+  const row = db
+    .query<AIMessageRow, [string]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE id = ?`
+    )
+    .get(id)!;
+
+  return rowToAIChatMessage(row);
+}
+
+export function updateAIMessage(params: {
+  id: string;
+  text?: string | null;
+  jsonPayload?: unknown;
+  status?: AIMessageStatus;
+  touchConversation?: boolean;
+}): AIChatMessage | null {
+  const existing = db
+    .query<AIMessageRow, [string]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE id = ?`
+    )
+    .get(params.id);
+
+  if (!existing) return null;
+
+  db.run(
+    `UPDATE ai_chat_messages
+     SET text = ?, json_payload = ?, status = ?
+     WHERE id = ?`,
+    [
+      params.text !== undefined ? params.text : existing.text,
+      params.jsonPayload !== undefined ? JSON.stringify(params.jsonPayload) : existing.json_payload,
+      params.status ?? existing.status,
+      params.id,
+    ]
+  );
+
+  if (params.touchConversation !== false) {
+    touchAIConversation(existing.conversation_id, new Date().toISOString());
+  }
+
+  const nextRow = db
+    .query<AIMessageRow, [string]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE id = ?`
+    )
+    .get(params.id);
+
+  return nextRow ? rowToAIChatMessage(nextRow) : null;
+}
+
+export function getAIMessage(messageId: string): AIChatMessage | null {
+  const row = db
+    .query<AIMessageRow, [string]>(
+      `SELECT id, conversation_id, turn_id, sequence, role, kind, text, json_payload, status, created_at
+       FROM ai_chat_messages
+       WHERE id = ?`
+    )
+    .get(messageId);
+
+  return row ? rowToAIChatMessage(row) : null;
+}
+
 function parseJsonRecord(
   rawValue: string | undefined,
   fallback: Record<string, string>
@@ -344,6 +776,16 @@ function parseJsonRecord(
       }
     }
     return output;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseJsonValue<T>(rawValue: string | null, fallback: T): T {
+  if (!rawValue) return fallback;
+
+  try {
+    return JSON.parse(rawValue) as T;
   } catch {
     return fallback;
   }
