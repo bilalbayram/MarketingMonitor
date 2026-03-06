@@ -4,6 +4,7 @@ import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -95,7 +96,6 @@ export function renderAudiencesPanel(
     filterBar.style.flexWrap = "wrap";
     filterBar.style.padding = "8px 0";
 
-    const accountInput = createInput("Account ID", "act_123456789");
     const kindSelect = createSelect("Kind", [
       { value: "", label: "All" },
       { value: "CUSTOM", label: "Custom" },
@@ -106,7 +106,6 @@ export function renderAudiencesPanel(
     fetchBtn.className = "btn btn-primary";
     fetchBtn.textContent = "Fetch";
 
-    filterBar.appendChild(labeled("Account ID", accountInput));
     filterBar.appendChild(labeled("Kind", kindSelect));
     filterBar.appendChild(fetchBtn);
 
@@ -120,7 +119,7 @@ export function renderAudiencesPanel(
     // Fetch handler
     async function doFetch(): Promise<void> {
       const flags: Record<string, string | boolean | number> = {};
-      const acct = accountInput.value.trim();
+      const acct = getSelectedAdAccountId();
       if (acct) flags["account-id"] = acct;
       const kind = kindSelect.value;
       if (kind) flags["kind"] = kind;
@@ -134,7 +133,7 @@ export function renderAudiencesPanel(
           flags: Object.keys(flags).length > 0 ? flags : undefined,
         });
 
-        renderListResult(tableContainer, result, acct);
+        renderListResult(tableContainer, result, acct || "");
         renderResult(resultArea, result);
       } finally {
         fetchBtn.disabled = false;

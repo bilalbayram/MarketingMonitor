@@ -4,6 +4,7 @@ import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -94,7 +95,6 @@ export function renderAdsPanel(
     filterBar.style.flexWrap = "wrap";
     filterBar.style.padding = "8px 0";
 
-    const accountInput = createInput("Account ID", "act_123456789");
     const campaignInput = createInput("Campaign ID", "Campaign ID filter");
     const adsetInput = createInput("Ad Set ID", "Ad Set ID filter");
     const statusSelect = createSelect("Status", [
@@ -110,7 +110,6 @@ export function renderAdsPanel(
     fetchBtn.className = "btn btn-primary";
     fetchBtn.textContent = "Fetch";
 
-    filterBar.appendChild(labeled("Account ID", accountInput));
     filterBar.appendChild(labeled("Campaign ID", campaignInput));
     filterBar.appendChild(labeled("Ad Set ID", adsetInput));
     filterBar.appendChild(labeled("Status", statusSelect));
@@ -127,7 +126,7 @@ export function renderAdsPanel(
     // Fetch handler
     async function doFetch(): Promise<void> {
       const flags: Record<string, string | boolean | number> = {};
-      const acct = accountInput.value.trim();
+      const acct = getSelectedAdAccountId();
       if (acct) flags["account-id"] = acct;
       const campaign = campaignInput.value.trim();
       if (campaign) flags["campaign-id"] = campaign;
@@ -147,7 +146,7 @@ export function renderAdsPanel(
           flags: Object.keys(flags).length > 0 ? flags : undefined,
         });
 
-        renderListResult(tableContainer, result, acct);
+        renderListResult(tableContainer, result, acct || "");
         renderResult(resultArea, result);
       } finally {
         fetchBtn.disabled = false;

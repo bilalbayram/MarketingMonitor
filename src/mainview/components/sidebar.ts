@@ -1,4 +1,10 @@
 import { NAV_GROUPS } from "../../shared/commands";
+import {
+  getAdAccounts,
+  getSelectedAdAccountId,
+  selectAdAccount,
+  subscribe,
+} from "../state/account-context";
 
 export type SidebarCallback = (navGroupId: string) => void;
 
@@ -35,4 +41,36 @@ export function getActiveGroupId(): string | null {
 export function clearActive(): void {
   activeId = null;
   document.querySelectorAll(".nav-item").forEach((el) => el.classList.remove("active"));
+}
+
+export function initAccountSelector(): void {
+  const container = document.getElementById("sidebar-account")!;
+  const selector = document.getElementById("account-selector") as HTMLSelectElement;
+
+  function refresh(): void {
+    const accounts = getAdAccounts();
+    const selected = getSelectedAdAccountId();
+
+    if (accounts.length === 0) {
+      container.style.display = "none";
+      return;
+    }
+
+    container.style.display = "";
+    selector.innerHTML = "";
+    for (const acct of accounts) {
+      const opt = document.createElement("option");
+      opt.value = acct.id;
+      opt.textContent = `${acct.name} (${acct.id})`;
+      if (acct.id === selected) opt.selected = true;
+      selector.appendChild(opt);
+    }
+  }
+
+  selector.addEventListener("change", () => {
+    selectAdAccount(selector.value);
+  });
+
+  subscribe(refresh);
+  refresh();
 }

@@ -4,6 +4,7 @@ import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -91,7 +92,6 @@ export function renderAdsetsPanel(
     filterBar.style.flexWrap = "wrap";
     filterBar.style.padding = "8px 0";
 
-    const accountInput = createInput("Account ID", "act_123456789");
     const campaignInput = createInput("Campaign ID", "Campaign ID");
     const statusSelect = createSelect("Status", [
       { value: "", label: "All" },
@@ -106,7 +106,6 @@ export function renderAdsetsPanel(
     fetchBtn.className = "btn btn-primary";
     fetchBtn.textContent = "Fetch";
 
-    filterBar.appendChild(labeled("Account ID", accountInput));
     filterBar.appendChild(labeled("Campaign ID", campaignInput));
     filterBar.appendChild(labeled("Status", statusSelect));
     filterBar.appendChild(labeled("Name", nameInput));
@@ -122,7 +121,7 @@ export function renderAdsetsPanel(
     // Fetch handler
     async function doFetch(): Promise<void> {
       const flags: Record<string, string | boolean | number> = {};
-      const acct = accountInput.value.trim();
+      const acct = getSelectedAdAccountId();
       if (acct) flags["account-id"] = acct;
       const campaignId = campaignInput.value.trim();
       if (campaignId) flags["campaign-id"] = campaignId;

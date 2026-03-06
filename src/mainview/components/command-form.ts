@@ -1,4 +1,5 @@
 import type { CommandRoute, CommandRequest, FormField } from "../../shared/types";
+import { getAdAccounts, getSelectedAdAccountId, getIgAccounts, getSelectedIgUserId } from "../state/account-context";
 
 export type FormSubmitCallback = (request: CommandRequest) => void;
 
@@ -144,6 +145,34 @@ function createFieldRow(field: FormField): HTMLElement {
     const pathDisplay = document.createElement("div");
     pathDisplay.className = "form-file-path";
     row.appendChild(pathDisplay);
+  } else if (field.key === "account-id" && getAdAccounts().length > 0) {
+    const accounts = getAdAccounts();
+    const selected = getSelectedAdAccountId();
+    const select = document.createElement("select");
+    select.className = "form-select";
+    select.id = `field-${field.key}`;
+    for (const acct of accounts) {
+      const opt = document.createElement("option");
+      opt.value = acct.id;
+      opt.textContent = `${acct.name} (${acct.id})`;
+      if (acct.id === selected) opt.selected = true;
+      select.appendChild(opt);
+    }
+    row.appendChild(select);
+  } else if (field.key === "ig-user-id" && getIgAccounts().length > 0) {
+    const igAccounts = getIgAccounts();
+    const selected = getSelectedIgUserId();
+    const select = document.createElement("select");
+    select.className = "form-select";
+    select.id = `field-${field.key}`;
+    for (const acct of igAccounts) {
+      const opt = document.createElement("option");
+      opt.value = acct.id;
+      opt.textContent = `@${acct.username} (${acct.id})`;
+      if (acct.id === selected) opt.selected = true;
+      select.appendChild(opt);
+    }
+    row.appendChild(select);
   } else {
     const input = document.createElement("input");
     input.className = "form-input";

@@ -2,6 +2,7 @@ import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderDataTable } from "../components/data-table";
 import { renderResult } from "../components/result-panel";
 import { getData } from "../components/result-normalizers";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 export type ExportFn = (data: string, format: string, name: string) => Promise<void>;
@@ -173,8 +174,9 @@ export function renderInsightsPanel(
   function renderQueryTab(): HTMLElement {
     const section = el("div", "mt-md");
 
-    // Account ID
-    const accountIdInput = inputRow(section, "Account ID", "text", "act_123456789", selectedAccountId);
+    // Account ID (pre-filled from global context)
+    const ctxAccountId = getSelectedAdAccountId();
+    const accountIdInput = inputRow(section, "Account ID", "text", "act_123456789", ctxAccountId || selectedAccountId);
 
     // Level
     const levelSelect = selectRow(section, "Level", LEVELS);

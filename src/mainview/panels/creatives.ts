@@ -2,6 +2,7 @@ import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/t
 import { getRoute } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -90,11 +91,9 @@ export function renderCreativesPanel(
     const form = document.createElement("div");
     form.className = "mt-md";
 
-    const accountInput = createInput("Account ID", "act_123456789");
     const fileInput = createInput("File path", "/path/to/image.png");
     const nameInput = createInput("Name", "My Creative");
 
-    form.appendChild(labeled("Account ID", accountInput));
     form.appendChild(labeled("File Path", fileInput));
     form.appendChild(labeled("Name", nameInput));
 
@@ -118,7 +117,7 @@ export function renderCreativesPanel(
 
     executeBtn.addEventListener("click", async () => {
       const flags: Record<string, string | boolean | number> = {};
-      const acct = accountInput.value.trim();
+      const acct = getSelectedAdAccountId();
       if (acct) flags["account-id"] = acct;
       const file = fileInput.value.trim();
       if (file) flags["file"] = file;
@@ -149,13 +148,11 @@ export function renderCreativesPanel(
     const form = document.createElement("div");
     form.className = "mt-md";
 
-    const accountInput = createInput("Account ID", "act_123456789");
     const fileInput = createInput("File path", "/path/to/video.mp4");
     const nameInput = createInput("Name", "My Video Creative");
     const timeoutInput = createInput("Timeout", "10m");
     const pollIntervalInput = createInput("Poll Interval", "5s");
 
-    form.appendChild(labeled("Account ID", accountInput));
     form.appendChild(labeled("File Path", fileInput));
     form.appendChild(labeled("Name", nameInput));
 
@@ -214,7 +211,7 @@ export function renderCreativesPanel(
 
     executeBtn.addEventListener("click", async () => {
       const flags: Record<string, string | boolean | number> = {};
-      const acct = accountInput.value.trim();
+      const acct = getSelectedAdAccountId();
       if (acct) flags["account-id"] = acct;
       const file = fileInput.value.trim();
       if (file) flags["file"] = file;

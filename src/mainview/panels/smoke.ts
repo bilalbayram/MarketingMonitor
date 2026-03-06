@@ -1,6 +1,7 @@
 import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderResult } from "../components/result-panel";
 import { getData } from "../components/result-normalizers";
+import { getSelectedAdAccountId } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -113,23 +114,6 @@ export function renderSmokePanel(
 
   form.appendChild(profileGroup);
 
-  // Account ID input
-  const accountGroup = document.createElement("div");
-  accountGroup.className = "form-group";
-
-  const accountLabel = document.createElement("label");
-  accountLabel.className = "form-label";
-  accountLabel.textContent = "Account ID";
-  accountGroup.appendChild(accountLabel);
-
-  const accountInput = document.createElement("input");
-  accountInput.type = "text";
-  accountInput.className = "form-input";
-  accountInput.placeholder = "Ad account ID (e.g. act_123456)";
-  accountGroup.appendChild(accountInput);
-
-  form.appendChild(accountGroup);
-
   // Run button
   const actions = document.createElement("div");
   actions.className = "form-actions";
@@ -167,7 +151,7 @@ export function renderSmokePanel(
       request.globalFlags!.profile = profile;
     }
 
-    const accountId = accountInput.value.trim();
+    const accountId = getSelectedAdAccountId();
     if (accountId) {
       request.flags!["account-id"] = accountId;
     }
