@@ -1,12 +1,14 @@
 import { Database } from "bun:sqlite";
 import { Utils } from "electrobun/bun";
-import { join } from "path";
+import { dirname, join } from "path";
 import { mkdirSync, existsSync, renameSync } from "fs";
 import type { HistoryEntry, SavedQuery, AppSettings, CommandRequest, CommandResult } from "../shared/types";
 
 const dataDir = Utils.paths.userData;
 const DB_PATH = join(dataDir, "marketing-monitor.db");
 const OLD_DB_PATH = join(dataDir, "power-broker.db");
+const LEGACY_APP_DATA_DIR = join(dirname(dirname(dataDir)), "dev.powerbroker.meta", "dev");
+const LEGACY_APP_DB_PATH = join(LEGACY_APP_DATA_DIR, "power-broker.db");
 
 let db: Database;
 
@@ -22,6 +24,7 @@ export function initDB(): Database {
   db.exec("PRAGMA journal_mode=WAL");
   db.exec("PRAGMA foreign_keys=ON");
   migrate();
+  importLegacyAppDataIfNeeded();
   return db;
 }
 
@@ -89,6 +92,167 @@ function migrate() {
 
     INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', '${SCHEMA_VERSION}');
   `);
+}
+
+function tableExists(database: Database, tableName: string): boolean {
+  const row = database
+    .query<{ name: string }, [string]>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`
+    )
+    .get(tableName);
+  return Boolean(row?.name);
+}
+
+function rowCount(database: Database, tableName: string): number {
+  if (!tableExists(database, tableName)) return 0;
+  const row = database
+    .query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${tableName}`)
+    .get();
+  return row?.count ?? 0;
+}
+
+function shouldImportLegacyAppData(): boolean {
+  return (
+    rowCount(db, "settings") === 0 &&
+    rowCount(db, "command_history") === 0 &&
+    rowCount(db, "saved_queries") === 0
+  );
+}
+
+function importLegacyAppDataIfNeeded(): void {
+  if (!shouldImportLegacyAppData()) return;
+  if (!existsSync(LEGACY_APP_DB_PATH)) return;
+
+  const legacyDb = new Database(LEGACY_APP_DB_PATH, { create: false, readonly: true });
+
+  try {
+    const settingsRows = tableExists(legacyDb, "settings")
+      ? legacyDb.query<{ key: string; value: string }, []>(`SELECT key, value FROM settings`).all()
+      : [];
+
+    const historyRows = tableExists(legacyDb, "command_history")
+      ? legacyDb.query<
+          {
+            id: number;
+            command_path: string;
+            args: string | null;
+            flags: string | null;
+            global_flags: string | null;
+            raw_output: string | null;
+            result_mode: string;
+            contract_version: string | null;
+            success: number;
+            error_message: string | null;
+            execution_time_ms: number | null;
+            created_at: string;
+          },
+          []
+        >(
+          `SELECT id, command_path, args, flags, global_flags, raw_output, result_mode, contract_version, success, error_message, execution_time_ms, created_at FROM command_history ORDER BY id`
+        ).all()
+      : [];
+
+    const savedQueryRows = tableExists(legacyDb, "saved_queries")
+      ? legacyDb.query<
+          {
+            id: number;
+            name: string;
+            route_id: string;
+            command_path: string;
+            args: string | null;
+            flags: string | null;
+            global_flags: string | null;
+            pinned: number;
+            created_at: string;
+            updated_at: string;
+          },
+          []
+        >(
+          `SELECT id, name, route_id, command_path, args, flags, global_flags, pinned, created_at, updated_at FROM saved_queries ORDER BY id`
+        ).all()
+      : [];
+
+    const txn = db.transaction(() => {
+      if (settingsRows.length > 0) {
+        const insertSetting = db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`);
+        for (const row of settingsRows) {
+          insertSetting.run(row.key, row.value);
+        }
+      }
+
+      if (historyRows.length > 0) {
+        const insertHistoryRow = db.prepare(`
+          INSERT INTO command_history (
+            id,
+            command_path,
+            args,
+            flags,
+            global_flags,
+            raw_output,
+            result_mode,
+            contract_version,
+            success,
+            error_message,
+            execution_time_ms,
+            created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const row of historyRows) {
+          insertHistoryRow.run(
+            row.id,
+            row.command_path,
+            row.args,
+            row.flags,
+            row.global_flags,
+            row.raw_output,
+            row.result_mode,
+            row.contract_version,
+            row.success,
+            row.error_message,
+            row.execution_time_ms,
+            row.created_at
+          );
+        }
+      }
+
+      if (savedQueryRows.length > 0) {
+        const insertSavedQuery = db.prepare(`
+          INSERT INTO saved_queries (
+            id,
+            name,
+            route_id,
+            command_path,
+            args,
+            flags,
+            global_flags,
+            pinned,
+            created_at,
+            updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const row of savedQueryRows) {
+          insertSavedQuery.run(
+            row.id,
+            row.name,
+            row.route_id,
+            row.command_path,
+            row.args,
+            row.flags,
+            row.global_flags,
+            row.pinned,
+            row.created_at,
+            row.updated_at
+          );
+        }
+      }
+    });
+
+    txn();
+  } finally {
+    legacyDb.close();
+  }
 }
 
 // ── History ──────────────────────────────────────────────

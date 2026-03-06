@@ -2,6 +2,7 @@ import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/t
 import { getRoutesForGroup } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
+import { parseAuthProfiles, type AuthProfileSummary } from "../lib/profile-utils";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -21,17 +22,6 @@ const TAB_ROUTE_IDS = [
 ] as const;
 
 // ── Profile card types ───────────────────────────────────
-
-interface AuthProfile {
-  name: string;
-  token_type?: string;
-  has_token?: boolean;
-  business_id?: string;
-  app_id?: string;
-  expires_at?: string;
-  scopes?: string[];
-  [key: string]: any;
-}
 
 // ── Card styles ──────────────────────────────────────────
 
@@ -164,11 +154,7 @@ export function renderAuthPanel(
         result.envelope.success &&
         result.envelope.data
       ) {
-        const profiles: AuthProfile[] = Array.isArray(result.envelope.data)
-          ? result.envelope.data
-          : [result.envelope.data];
-
-        renderProfileCards(profiles);
+        renderProfileCards(parseAuthProfiles(result));
       } else {
         // Fall back to generic result display
         renderResult(resultArea, result);
@@ -188,7 +174,7 @@ export function renderAuthPanel(
 
   // ── Profile cards ────────────────────────────────────
 
-  function renderProfileCards(profiles: AuthProfile[]): void {
+  function renderProfileCards(profiles: AuthProfileSummary[]): void {
     resultArea.innerHTML = "";
 
     const header = document.createElement("div");
@@ -208,7 +194,7 @@ export function renderAuthPanel(
     resultArea.appendChild(grid);
   }
 
-  function buildProfileCard(profile: AuthProfile): HTMLElement {
+  function buildProfileCard(profile: AuthProfileSummary): HTMLElement {
     const card = document.createElement("div");
     card.style.cssText = CARD_STYLE;
 
@@ -224,7 +210,7 @@ export function renderAuthPanel(
 
     const badge = document.createElement("span");
     badge.style.cssText = BADGE_BASE;
-    if (profile.has_token) {
+    if (profile.tokenRef || profile.tokenType) {
       badge.style.background = "var(--success)";
       badge.style.color = "#fff";
       badge.textContent = "Active";
@@ -238,13 +224,14 @@ export function renderAuthPanel(
 
     // Detail rows
     const details: [string, string | undefined][] = [
-      ["Token Type", profile.token_type],
-      ["Business ID", profile.business_id],
-      ["App ID", profile.app_id],
+      ["Token Type", profile.tokenType],
+      ["Business ID", profile.businessId],
+      ["App ID", profile.appId],
+      ["Graph Version", profile.graphVersion],
     ];
 
-    if (profile.expires_at) {
-      details.push(["Expires", formatExpiry(profile.expires_at)]);
+    if (profile.expiresAt) {
+      details.push(["Expires", formatExpiry(profile.expiresAt)]);
     }
 
     for (const [label, value] of details) {

@@ -170,7 +170,6 @@ export function renderDoctorPanel(
 
     const request: CommandRequest = {
       commandPath: ["doctor"],
-      supportsCache: true,
     };
     if (profile.trim()) {
       request.globalFlags = { profile: profile.trim() };

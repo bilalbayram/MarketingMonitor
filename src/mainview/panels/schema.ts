@@ -122,7 +122,6 @@ export function renderSchemaPanel(
       const request: CommandRequest = {
         commandPath: ["schema", "list"],
         flags: {},
-        supportsCache: true,
       };
 
       if (schemaDir.trim()) {

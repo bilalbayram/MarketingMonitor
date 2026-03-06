@@ -52,6 +52,29 @@ function detectContractVersion(parsed: any): string | null {
   return null;
 }
 
+function parseEnvelopeLines(stdoutText: string): StandardEnvelope[] | null {
+  const lines = stdoutText
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length <= 1) return null;
+
+  const envelopes: StandardEnvelope[] = [];
+  for (const line of lines) {
+    try {
+      const parsed = JSON.parse(line);
+      if (!detectContractVersion(parsed)) return null;
+      envelopes.push(parsed as StandardEnvelope);
+    } catch {
+      return null;
+    }
+  }
+
+  return envelopes;
+}
+
 export type ExecuteOptions = {
   request: CommandRequest;
   stream?: boolean;
@@ -108,6 +131,19 @@ export async function executeCommand(opts: ExecuteOptions): Promise<CommandResul
     }
 
     const rawOutput = stdoutText || stderrText;
+
+    const envelopeLines = parseEnvelopeLines(stdoutText);
+    if (envelopeLines && envelopeLines.every((line) => line.success)) {
+      return {
+        mode: "stream",
+        lines: envelopeLines.map((line, index) => ({
+          index,
+          data: line.data,
+        })),
+        rawOutput,
+        executionTimeMs,
+      };
+    }
 
     // Try streaming mode: multiple JSON lines
     if (stream || (request.flags && request.flags["stream"] === true)) {
@@ -219,23 +255,44 @@ export async function getMetaCLIInfo(): Promise<{
   const metaPath = settings.metacli_path || "meta";
 
   try {
-    const proc = Bun.spawn([metaPath, "version", "--output", "json"], {
+    const proc = Bun.spawn([metaPath, "-v"], {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const stdout = await new Response(proc.stdout).text();
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
     await proc.exited;
 
     if (proc.exitCode === 0) {
-      try {
-        const envelope = JSON.parse(stdout.trim());
-        return { path: metaPath, available: true, version: envelope.data?.version ?? stdout.trim() };
-      } catch {
-        return { path: metaPath, available: true, version: stdout.trim() };
-      }
+      const version = stdout.trim() || stderr.trim() || undefined;
+      return { path: metaPath, available: true, version };
     }
     return { path: metaPath, available: false };
   } catch {
     return { path: metaPath, available: false };
+  }
+}
+
+export async function listMetaProfiles(metaPath: string): Promise<string[]> {
+  try {
+    const proc = Bun.spawn([metaPath, "auth", "list", "--output", "json"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env },
+    });
+    const stdout = await new Response(proc.stdout).text();
+    await proc.exited;
+
+    if (proc.exitCode !== 0) return [];
+
+    const parsed = JSON.parse(stdout.trim());
+    const profiles = parsed?.data?.profiles;
+    if (!profiles || typeof profiles !== "object") return [];
+
+    return Object.keys(profiles).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
   }
 }

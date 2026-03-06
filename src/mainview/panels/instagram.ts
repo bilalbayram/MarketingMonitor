@@ -4,7 +4,7 @@ import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
-import { getSelectedIgUserId, getIgAccounts } from "../state/account-context";
+import { getSelectedIgUserId, getIgAccounts, isPowerUserMode } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -35,6 +35,8 @@ export function renderInstagramPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
+  const powerUser = isPowerUserMode();
+  const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "posts");
   let activeTab: TabId = "posts";
   let activePublishSubTab: PublishSubTabId = "feed";
 
@@ -68,7 +70,7 @@ export function renderInstagramPanel(
 
   function renderTabs(): void {
     tabBar.innerHTML = "";
-    for (const tab of TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.className = `subcmd-tab${activeTab === tab.id ? " active" : ""}`;
       btn.textContent = tab.label;
@@ -116,7 +118,9 @@ export function renderInstagramPanel(
     if (igAccounts.length === 0) {
       const msg = document.createElement("div");
       msg.className = "text-muted mt-md";
-      msg.innerHTML = `No Instagram accounts connected. Use <strong>Auth &gt; Discover</strong> to link your IG accounts, then restart the app.`;
+      msg.innerHTML = powerUser
+        ? `No Instagram accounts connected. Use <strong>Auth &gt; Discover</strong> with IG mode to link your account.`
+        : `No Instagram accounts connected. Switch to <strong>Power User</strong>, then use <strong>Auth &gt; Discover</strong> with IG mode to link your account.`;
       contentArea.appendChild(msg);
       return;
     }
@@ -177,7 +181,7 @@ export function renderInstagramPanel(
             // Account badge
             const badge = document.createElement("div");
             badge.style.cssText = "font-size: 11px; color: var(--accent); font-weight: 600; margin-bottom: 4px;";
-            badge.textContent = `@${igAcct.username || igAcct.id}`;
+            badge.textContent = `@${igAcct.username || igAcct.name || igAcct.id}`;
             info.appendChild(badge);
 
             // Caption preview

@@ -16,7 +16,7 @@ function arg(key: string, label: string, opts: Partial<FormField> = {}): FormFie
 
 const profileField = globalFlag("profile", "Profile", { placeholder: "default", helpText: "Auth profile name" });
 const versionField = flag("version", "API Version", { placeholder: "v25.0", helpText: "Graph API version override" });
-const accountIdField = flag("account-id", "Account ID", { placeholder: "act_123456789", helpText: "Ad account ID" });
+const accountIdField = flag("account-id", "Account ID", { placeholder: "123456789", helpText: "Numeric ad account ID" });
 const fieldsField = flag("fields", "Fields", { placeholder: "id,name,status", helpText: "Comma-separated Graph fields" });
 const limitField = flag("limit", "Limit", { type: "number", placeholder: "25" });
 const pageSizeField = flag("page-size", "Page Size", { type: "number", placeholder: "25" });
@@ -610,7 +610,14 @@ export const ROUTES: CommandRoute[] = [
         { value: "last_30d", label: "Last 30 Days" }, { value: "this_month", label: "This Month" },
         { value: "last_month", label: "Last Month" }, { value: "maximum", label: "Maximum" },
       ] }),
-      flag("metric-pack", "Metric Pack", { placeholder: "performance" }),
+      flag("metric-pack", "Metric Pack", {
+        type: "select",
+        options: [
+          { value: "basic", label: "Basic" },
+          { value: "quality", label: "Quality" },
+        ],
+        defaultValue: "basic",
+      }),
       flag("breakdowns", "Breakdowns", { placeholder: "age,gender" }),
       flag("attribution", "Attribution"),
       limitField,

@@ -12,6 +12,7 @@ export function updateStatusProfile(profile: string): void {
 
 export function updateStatusCliVersion(version: string | null, available: boolean): void {
   const el = statusCliVersion();
+  el.style.color = "";
   if (available && version) {
     el.textContent = `CLI: ${version}`;
   } else if (available) {

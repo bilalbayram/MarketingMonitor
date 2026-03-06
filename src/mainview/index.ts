@@ -8,15 +8,22 @@ import type {
   SavedQuery,
   NavGroup,
 } from "../shared/types";
-import { NAV_GROUPS, ROUTES, getRoute, getRoutesForGroup, getNavGroup } from "../shared/commands";
-import { initSidebar, navigateTo, clearActive, initAccountSelector } from "./components/sidebar";
+import { NAV_GROUPS, ROUTES, getRoutesForGroup, getNavGroup } from "../shared/commands";
+import { clearActive, getFirstVisibleGroupId, initSidebar, isGroupVisible, navigateTo } from "./components/sidebar";
 import { renderCommandForm, setFilePickerFn, getCurrentRoute } from "./components/command-form";
 import { renderResult } from "./components/result-panel";
 import { isSuccess, getErrorMessage } from "./components/result-normalizers";
 import { updateStatusProfile, updateStatusCliVersion, updateStatusFromResult, clearStatus } from "./components/status-bar";
 import { showToast } from "./components/toast";
 import { showInputModal } from "./components/modal";
-import { setAdAccounts, setIgAccounts } from "./state/account-context";
+import {
+  getActiveProfile,
+  setAdAccounts,
+  setIgAccounts,
+  setProfiles,
+  type IgAccount,
+  type UiMode,
+} from "./state/account-context";
 import { getData } from "./components/result-normalizers";
 import { renderAuthPanel } from "./panels/auth";
 import { renderApiPanel } from "./panels/api";
@@ -36,6 +43,7 @@ import { renderLintPanel } from "./panels/lint";
 import { renderChangelogPanel } from "./panels/changelog";
 import { renderDoctorPanel } from "./panels/doctor";
 import { renderPluginsPanel } from "./panels/plugins";
+import { parseAuthProfiles, resolveDefaultProfile, type AuthProfileSummary } from "./lib/profile-utils";
 
 // ── RPC Types (webview side) ─────────────────────────────
 
@@ -80,12 +88,251 @@ let currentRouteId: string | null = null;
 let lastResult: CommandResult | null = null;
 let lastRequest: CommandRequest | null = null;
 let isExecuting = false;
+let appSettings: AppSettings | null = null;
+let cliAvailable = false;
+let authProfiles: AuthProfileSummary[] = [];
 
 // DOM refs
 const mainBody = document.getElementById("main-body")!;
 const breadcrumb = document.getElementById("breadcrumb")!;
 const welcomePanel = document.getElementById("welcome-panel")!;
 const welcomeGrid = document.getElementById("welcome-grid")!;
+
+function applyThemePreference(): void {
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const applyTheme = () => {
+    document.documentElement.setAttribute("data-theme", mq.matches ? "dark" : "light");
+  };
+  applyTheme();
+  mq.addEventListener("change", applyTheme);
+}
+
+function setCliStatus(available: boolean, version?: string): void {
+  updateStatusCliVersion(version ?? null, available);
+
+  const statusEl = document.getElementById("cli-status")!;
+  const dot = statusEl.querySelector(".status-dot")!;
+  const text = statusEl.querySelector(".status-text")!;
+  dot.classList.remove("ok", "error");
+
+  if (available) {
+    dot.classList.add("ok");
+    text.textContent = version ? `meta CLI ${version}` : "meta CLI ready";
+  } else {
+    dot.classList.add("error");
+    text.textContent = "meta CLI not found";
+  }
+}
+
+function getProfileStatusLabel(): string {
+  if (getActiveProfile()) return getActiveProfile()!;
+  if (authProfiles.length > 0) return "Select profile";
+  return appSettings?.default_profile || "Select profile";
+}
+
+function enrichRequest(request: CommandRequest): CommandRequest {
+  const profile = request.globalFlags?.profile || getActiveProfile() || undefined;
+  if (!profile) return request;
+
+  return {
+    ...request,
+    globalFlags: {
+      ...request.globalFlags,
+      profile,
+    },
+  };
+}
+
+async function saveSettingsLocally(settings: AppSettings): Promise<void> {
+  await electrobun.rpc!.request.saveSettings(settings);
+  appSettings = settings;
+}
+
+function mergeIgAccounts(seed: IgAccount[], discovered: IgAccount[]): IgAccount[] {
+  const merged = new Map<string, IgAccount>();
+
+  for (const account of [...seed, ...discovered]) {
+    if (!account.id) continue;
+    const existing = merged.get(account.id);
+    merged.set(account.id, {
+      id: account.id,
+      username: account.username || existing?.username || account.id,
+      name: account.name || existing?.name,
+    });
+  }
+
+  return Array.from(merged.values());
+}
+
+function seedIgAccountsForProfile(profileName: string | null): IgAccount[] {
+  if (!profileName) return [];
+  const profile = authProfiles.find((item) => item.name === profileName);
+  if (!profile?.igUserId) return [];
+
+  return [
+    {
+      id: profile.igUserId,
+      username: profile.igUserId,
+      name: profile.name,
+    },
+  ];
+}
+
+async function hydrateIgAccounts(
+  profileName: string,
+  accounts: IgAccount[]
+): Promise<IgAccount[]> {
+  const enriched = await Promise.all(
+    accounts.map(async (account) => {
+      if (!account.id) return account;
+      try {
+        const result = await electrobun.rpc!.request.executeCommand({
+          request: {
+            commandPath: ["api", "get"],
+            args: [`/${account.id}`],
+            flags: { fields: "id,username,name" },
+            globalFlags: { profile: profileName, output: "json" },
+          },
+        });
+        const data = getData(result);
+        return {
+          id: data?.id || account.id,
+          username: data?.username || account.username || account.id,
+          name: data?.name || account.name,
+        } satisfies IgAccount;
+      } catch {
+        return account;
+      }
+    })
+  );
+
+  return mergeIgAccounts([], enriched);
+}
+
+async function resolveProfilesAndContext(): Promise<void> {
+  if (!appSettings || !cliAvailable) {
+    setProfiles([], null);
+    setAdAccounts([]);
+    setIgAccounts([]);
+    updateStatusProfile(getProfileStatusLabel());
+    return;
+  }
+
+  const profileResult = await electrobun.rpc!.request.listProfiles({});
+  authProfiles = parseAuthProfiles(profileResult);
+
+  const resolvedProfile = resolveDefaultProfile(appSettings.default_profile, authProfiles);
+  setProfiles(authProfiles.map((profile) => ({ name: profile.name })), resolvedProfile);
+
+  if (resolvedProfile && resolvedProfile !== appSettings.default_profile) {
+    await saveSettingsLocally({ ...appSettings, default_profile: resolvedProfile });
+  }
+
+  updateStatusProfile(getProfileStatusLabel());
+  await reloadProfileContext(getActiveProfile());
+}
+
+async function reloadProfileContext(profileName: string | null): Promise<void> {
+  setAdAccounts([]);
+
+  const seededIgAccounts = seedIgAccountsForProfile(profileName);
+  setIgAccounts(seededIgAccounts);
+  updateStatusProfile(getProfileStatusLabel());
+
+  if (!cliAvailable || !profileName) {
+    return;
+  }
+
+  try {
+    const result = await electrobun.rpc!.request.executeCommand({
+      request: {
+        commandPath: ["insights", "accounts", "list"],
+        globalFlags: { profile: profileName, output: "json" },
+      },
+    });
+    const data = getData(result);
+    const accounts: any[] = Array.isArray(data) ? data : data ? [data] : [];
+    setAdAccounts(
+      accounts
+        .map((account: any) => ({
+          id: account.account_id || account.id || "",
+          name: account.name || "Unnamed",
+          currency: account.currency,
+          timezone: account.timezone_name,
+        }))
+        .filter((account) => account.id)
+    );
+  } catch {
+    setAdAccounts([]);
+  }
+
+  try {
+    const igResult = await electrobun.rpc!.request.executeCommand({
+      request: {
+        commandPath: ["auth", "discover"],
+        flags: { mode: "ig" },
+        globalFlags: { profile: profileName, output: "json" },
+      },
+    });
+    const igData = getData(igResult);
+    const igRows: any[] = Array.isArray(igData?.instagram_accounts)
+      ? igData.instagram_accounts
+      : Array.isArray(igData)
+        ? igData
+        : [];
+    const discoveredIgAccounts = igRows
+      .filter((account: any) => account.instagram_business_account || account.ig_user_id || account.username)
+      .map((account: any) => ({
+        id: account.instagram_business_account?.id || account.ig_user_id || account.id || "",
+        username: account.username || account.page_name || account.name || account.ig_user_id || "",
+        name: account.name || account.page_name,
+      }))
+      .filter((account: IgAccount) => account.id);
+
+    const hydratedIgAccounts = await hydrateIgAccounts(profileName, discoveredIgAccounts);
+    setIgAccounts(mergeIgAccounts(seededIgAccounts, hydratedIgAccounts));
+  } catch {
+    setIgAccounts(seededIgAccounts);
+  }
+}
+
+function refreshVisibleView(): void {
+  if (currentGroupId) {
+    showNavGroup(currentGroupId);
+    return;
+  }
+  showWelcome();
+}
+
+async function handleProfileChange(profileName: string | null): Promise<void> {
+  if (!appSettings) return;
+
+  updateStatusProfile(getProfileStatusLabel());
+
+  await saveSettingsLocally({
+    ...appSettings,
+    default_profile: profileName ?? "",
+  });
+
+  await reloadProfileContext(profileName);
+  refreshVisibleView();
+}
+
+function handleModeChange(mode: UiMode): void {
+  renderWelcomeGrid();
+
+  if (currentGroupId && !isGroupVisible(currentGroupId, mode)) {
+    const fallbackGroupId = getFirstVisibleGroupId(mode);
+    if (fallbackGroupId) {
+      navigateTo(fallbackGroupId);
+      return;
+    }
+    showWelcome();
+    return;
+  }
+
+  refreshVisibleView();
+}
 
 // File picker
 setFilePickerFn(async () => {
@@ -96,7 +343,17 @@ setFilePickerFn(async () => {
 // ── Boot ─────────────────────────────────────────────────
 
 async function boot() {
-  initSidebar((groupId) => showNavGroup(groupId));
+  initSidebar(
+    (groupId) => showNavGroup(groupId),
+    {
+      onProfileChange: (profileName) => {
+        void handleProfileChange(profileName);
+      },
+      onModeChange: (mode) => {
+        handleModeChange(mode);
+      },
+    }
+  );
   renderWelcomeGrid();
 
   try {
@@ -104,38 +361,16 @@ async function boot() {
       electrobun.rpc!.request.getSettings({}),
       electrobun.rpc!.request.getMetaCLIInfo({}),
     ]);
+    appSettings = settings;
+    cliAvailable = cliInfo.available;
 
-    updateStatusProfile(settings.default_profile);
-    updateStatusCliVersion(cliInfo.version ?? null, cliInfo.available);
-
-    const statusEl = document.getElementById("cli-status")!;
-    const dot = statusEl.querySelector(".status-dot")!;
-    const text = statusEl.querySelector(".status-text")!;
-    if (cliInfo.available) {
-      dot.classList.add("ok");
-      text.textContent = `meta CLI ${cliInfo.version || "ready"}`;
-    } else {
-      dot.classList.add("error");
-      text.textContent = "meta CLI not found";
-    }
-
-    document.getElementById("profile-name")!.textContent = settings.default_profile;
-
-    // OS-native theme detection
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const applyTheme = () => document.documentElement.setAttribute("data-theme", mq.matches ? "dark" : "light");
-    applyTheme();
-    mq.addEventListener("change", applyTheme);
-
-    // Account discovery (non-blocking, failures are silent)
-    if (cliInfo.available) {
-      discoverAccounts();
-    }
+    setCliStatus(cliInfo.available, cliInfo.version);
+    applyThemePreference();
+    await resolveProfilesAndContext();
   } catch (err) {
     console.error("Boot error:", err);
   }
 
-  initAccountSelector();
   document.getElementById("btn-settings")!.addEventListener("click", showSettings);
   document.getElementById("btn-history")!.addEventListener("click", showHistory);
   document.getElementById("btn-save-query")!.addEventListener("click", handleSaveQuery);
@@ -145,7 +380,7 @@ async function boot() {
 
 function renderWelcomeGrid() {
   welcomeGrid.innerHTML = "";
-  for (const group of NAV_GROUPS) {
+  for (const group of NAV_GROUPS.filter((item) => isGroupVisible(item.id))) {
     const card = document.createElement("div");
     card.className = "welcome-card";
     card.innerHTML = `
@@ -161,18 +396,19 @@ function renderWelcomeGrid() {
 // ── Panel Execute (shared by specialized panels) ─────────
 
 async function panelExecute(request: CommandRequest): Promise<CommandResult> {
-  lastRequest = request;
+  const preparedRequest = enrichRequest(request);
+  lastRequest = preparedRequest;
   const route = ROUTES.find((r) =>
-    JSON.stringify(r.commandPath) === JSON.stringify(request.commandPath)
+    JSON.stringify(r.commandPath) === JSON.stringify(preparedRequest.commandPath)
   );
-  const stream = route?.supportsStreaming && request.flags?.["stream"] === true;
+  const stream = route?.supportsStreaming && preparedRequest.flags?.["stream"] === true;
 
-  const result = await electrobun.rpc!.request.executeCommand({ request, stream });
+  const result = await electrobun.rpc!.request.executeCommand({ request: preparedRequest, stream });
   lastResult = result;
   updateStatusFromResult(result);
 
   if (isSuccess(result)) {
-    showToast(`${request.commandPath.join(" ")} completed`, "success");
+    showToast(`${preparedRequest.commandPath.join(" ")} completed`, "success");
   } else {
     showToast(`Error: ${getErrorMessage(result) || "Command failed"}`, "error");
   }
@@ -214,6 +450,16 @@ const SPECIALIZED_PANELS: Record<string, (container: HTMLElement) => void> = {
 // ── Navigation ───────────────────────────────────────────
 
 function showNavGroup(groupId: string) {
+  if (!isGroupVisible(groupId)) {
+    const fallbackGroupId = getFirstVisibleGroupId();
+    if (fallbackGroupId) {
+      navigateTo(fallbackGroupId);
+    } else {
+      showWelcome();
+    }
+    return;
+  }
+
   const group = getNavGroup(groupId);
   if (!group) return;
 
@@ -247,6 +493,7 @@ function showWelcome() {
   lastResult = null;
   clearActive();
   clearStatus();
+  renderWelcomeGrid();
   breadcrumb.innerHTML = `<span class="breadcrumb-home">Home</span>`;
   mainBody.innerHTML = "";
   mainBody.appendChild(welcomePanel);
@@ -312,18 +559,19 @@ function renderGroupPanel(group: NavGroup, routes: CommandRoute[]) {
 async function handleExecute(request: CommandRequest) {
   if (isExecuting) return;
   isExecuting = true;
-  lastRequest = request;
+  const preparedRequest = enrichRequest(request);
+  lastRequest = preparedRequest;
 
   const resultContainer = document.getElementById("result-container");
   if (resultContainer) {
-    resultContainer.innerHTML = `<div class="result-section"><div class="flex items-center gap-sm" style="padding:20px"><div class="spinner"></div><span class="text-muted">Executing ${request.commandPath.join(" ")}...</span></div></div>`;
+    resultContainer.innerHTML = `<div class="result-section"><div class="flex items-center gap-sm" style="padding:20px"><div class="spinner"></div><span class="text-muted">Executing ${preparedRequest.commandPath.join(" ")}...</span></div></div>`;
   }
 
   const route = getCurrentRoute();
-  const stream = route?.supportsStreaming && request.flags?.["stream"] === true;
+  const stream = route?.supportsStreaming && preparedRequest.flags?.["stream"] === true;
 
   try {
-    const result = await electrobun.rpc!.request.executeCommand({ request, stream });
+    const result = await electrobun.rpc!.request.executeCommand({ request: preparedRequest, stream });
     lastResult = result;
     isExecuting = false;
 
@@ -331,7 +579,7 @@ async function handleExecute(request: CommandRequest) {
     updateStatusFromResult(result);
 
     if (isSuccess(result)) {
-      showToast(`${request.commandPath.join(" ")} completed`, "success");
+      showToast(`${preparedRequest.commandPath.join(" ")} completed`, "success");
     } else {
       showToast(`Error: ${getErrorMessage(result) || "Command failed"}`, "error");
     }
@@ -386,6 +634,10 @@ async function showHistory() {
           if (route) {
             const group = NAV_GROUPS.find((g) => g.routeIds.includes(route.routeId));
             if (group) {
+              if (!isGroupVisible(group.id)) {
+                showToast("Switch to Power User mode to reopen that command", "warning");
+                return;
+              }
               navigateTo(group.id);
               currentRouteId = route.routeId;
               const routes = getRoutesForGroup(group.label);
@@ -472,13 +724,15 @@ async function showSettings() {
       const newSettings: AppSettings = {
         metacli_path: (document.getElementById("s-metacli-path") as HTMLInputElement).value.trim() || "meta",
         default_profile: (document.getElementById("s-default-profile") as HTMLInputElement).value.trim() || "default",
-        theme: "auto",
-        sidebar_collapsed: false,
+        theme: appSettings?.theme ?? "auto",
+        sidebar_collapsed: appSettings?.sidebar_collapsed ?? false,
       };
       try {
-        await electrobun.rpc!.request.saveSettings(newSettings);
-        updateStatusProfile(newSettings.default_profile);
-        document.getElementById("profile-name")!.textContent = newSettings.default_profile;
+        await saveSettingsLocally(newSettings);
+        const cliInfo = await electrobun.rpc!.request.getMetaCLIInfo({});
+        cliAvailable = cliInfo.available;
+        setCliStatus(cliInfo.available, cliInfo.version);
+        await resolveProfilesAndContext();
         showToast("Settings saved", "success");
       } catch (err: any) {
         showToast(`Failed to save: ${err.message}`, "error");
@@ -486,52 +740,6 @@ async function showSettings() {
     });
   } catch (err: any) {
     showToast(`Failed to load settings: ${err.message}`, "error");
-  }
-}
-
-// ── Account Discovery ────────────────────────────────────
-
-async function discoverAccounts(): Promise<void> {
-  try {
-    const result = await electrobun.rpc!.request.executeCommand({
-      request: { commandPath: ["insights", "accounts", "list"], globalFlags: { output: "json" } },
-    });
-    const data = getData(result);
-    const accounts: any[] = Array.isArray(data) ? data : data ? [data] : [];
-    if (accounts.length > 0) {
-      setAdAccounts(
-        accounts.map((a: any) => ({
-          id: a.account_id || a.id || "",
-          name: a.name || "Unnamed",
-          currency: a.currency,
-          timezone: a.timezone_name,
-        }))
-      );
-    }
-  } catch {
-    // Silent failure — dropdown stays hidden
-  }
-
-  try {
-    const igResult = await electrobun.rpc!.request.executeCommand({
-      request: { commandPath: ["auth", "discover"], globalFlags: { output: "json" } },
-    });
-    const igData = getData(igResult);
-    const igRaw: any[] = Array.isArray(igData) ? igData : igData ? [igData] : [];
-    // Filter to entries that look like IG accounts
-    const igAccounts = igRaw
-      .filter((a: any) => a.instagram_business_account || a.ig_user_id || a.username)
-      .map((a: any) => ({
-        id: a.instagram_business_account?.id || a.ig_user_id || a.id || "",
-        username: a.username || a.name || "",
-        name: a.name,
-      }))
-      .filter((a: any) => a.id);
-    if (igAccounts.length > 0) {
-      setIgAccounts(igAccounts);
-    }
-  } catch {
-    // Silent failure
   }
 }
 

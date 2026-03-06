@@ -1,5 +1,11 @@
 import type { CommandRoute, CommandRequest, FormField } from "../../shared/types";
-import { getAdAccounts, getSelectedAdAccountId, getIgAccounts, getSelectedIgUserId } from "../state/account-context";
+import {
+  getActiveProfile,
+  getAdAccounts,
+  getSelectedAdAccountId,
+  getIgAccounts,
+  getSelectedIgUserId,
+} from "../state/account-context";
 
 export type FormSubmitCallback = (request: CommandRequest) => void;
 
@@ -168,7 +174,7 @@ function createFieldRow(field: FormField): HTMLElement {
     for (const acct of igAccounts) {
       const opt = document.createElement("option");
       opt.value = acct.id;
-      opt.textContent = `@${acct.username} (${acct.id})`;
+      opt.textContent = `@${acct.username || acct.name || acct.id} (${acct.id})`;
       if (acct.id === selected) opt.selected = true;
       select.appendChild(opt);
     }
@@ -179,7 +185,12 @@ function createFieldRow(field: FormField): HTMLElement {
     input.id = `field-${field.key}`;
     input.type = field.type === "number" ? "number" : "text";
     input.placeholder = field.placeholder || "";
-    if (field.defaultValue !== undefined) input.value = String(field.defaultValue);
+    if (field.defaultValue !== undefined) {
+      input.value = String(field.defaultValue);
+    } else if (field.source === "globalFlag" && field.key === "profile") {
+      const activeProfile = getActiveProfile();
+      if (activeProfile) input.value = activeProfile;
+    }
     row.appendChild(input);
   }
 

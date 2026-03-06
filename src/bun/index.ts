@@ -14,6 +14,7 @@ import type {
   AppSettings,
   HistoryEntry,
   SavedQuery,
+  StandardEnvelope,
 } from "../shared/types";
 import { ROUTES } from "../shared/commands";
 import {
@@ -29,7 +30,7 @@ import {
   getSettings as dbGetSettings,
   saveSettings as dbSaveSettings,
 } from "./db";
-import { executeCommand, cancelCommand, getMetaCLIInfo } from "./metacli";
+import { executeCommand, cancelCommand, getMetaCLIInfo, listMetaProfiles } from "./metacli";
 
 // Initialize database
 initDB();
@@ -48,6 +49,105 @@ function isMutation(commandPath: string[]): boolean {
 
 function shouldCache(route: CommandRoute | undefined): boolean {
   return route?.supportsCache === true;
+}
+
+function resolveStoredProfile(defaultProfile: string, availableProfiles: string[]): string | null {
+  const normalized = defaultProfile.trim();
+  if (normalized && availableProfiles.includes(normalized)) {
+    return normalized;
+  }
+  if (availableProfiles.length === 1) {
+    return availableProfiles[0];
+  }
+  return null;
+}
+
+function withProfile(request: CommandRequest, profile: string): CommandRequest {
+  return {
+    ...request,
+    globalFlags: {
+      ...request.globalFlags,
+      profile,
+    },
+  };
+}
+
+function isProfileRequiredResult(result: CommandResult): boolean {
+  return (
+    result.mode === "envelope" &&
+    result.envelope.success === false &&
+    "error" in result.envelope &&
+    Boolean(result.envelope.error?.message?.includes("profile is required"))
+  );
+}
+
+function rewriteProfileRequiredResult(
+  result: CommandResult,
+  availableProfiles: string[]
+): CommandResult {
+  if (
+    result.mode !== "envelope" ||
+    result.envelope.contract_version !== "1.0" ||
+    !("error" in result.envelope) ||
+    !result.envelope.error
+  ) {
+    return result;
+  }
+
+  const envelope = result.envelope as StandardEnvelope;
+  const envelopeError = envelope.error!;
+
+  const profileList =
+    availableProfiles.length > 0 ? ` Available profiles: ${availableProfiles.join(", ")}.` : "";
+
+  return {
+    ...result,
+    envelope: {
+      ...envelope,
+      error: {
+        ...envelopeError,
+        type: envelopeError.type || "error",
+        code: envelopeError.code ?? 0,
+        error_subcode: envelopeError.error_subcode ?? 0,
+        retryable: envelopeError.retryable ?? false,
+        message: `Profile is required. Select a profile from the sidebar or set a default profile in Settings.${profileList}`,
+        remediation: {
+          category: "configuration",
+          summary: "Choose a Meta auth profile before running account-based commands.",
+          actions: availableProfiles.length > 0
+            ? [`Pick one of: ${availableProfiles.join(", ")}`]
+            : ["Create or discover a profile in Auth, then retry."],
+        },
+      },
+    },
+  };
+}
+
+async function prepareRequestForExecution(
+  request: CommandRequest
+): Promise<{ request: CommandRequest; availableProfiles: string[] }> {
+  const explicitProfile = request.globalFlags?.profile?.trim();
+  if (explicitProfile) {
+    return { request, availableProfiles: [] };
+  }
+
+  const settings = dbGetSettings();
+  const metaPath = settings.metacli_path || "meta";
+  const availableProfiles = await listMetaProfiles(metaPath);
+  const resolvedProfile = resolveStoredProfile(settings.default_profile, availableProfiles);
+
+  if (!resolvedProfile) {
+    return { request, availableProfiles };
+  }
+
+  if (resolvedProfile !== settings.default_profile) {
+    dbSaveSettings({ ...settings, default_profile: resolvedProfile });
+  }
+
+  return {
+    request: withProfile(request, resolvedProfile),
+    availableProfiles,
+  };
 }
 
 // ── RPC Type Definition ──────────────────────────────────
@@ -85,20 +185,25 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
   handlers: {
     requests: {
       executeCommand: async ({ request, stream }) => {
-        const result = await executeCommand({ request, stream });
+        const prepared = await prepareRequestForExecution(request);
+        let result = await executeCommand({ request: prepared.request, stream });
+
+        if (isProfileRequiredResult(result)) {
+          result = rewriteProfileRequiredResult(result, prepared.availableProfiles);
+        }
 
         // Record in history
-        insertHistory(request, result);
+        insertHistory(prepared.request, result);
 
         // Cache management
         const route = ROUTES.find((r) =>
-          JSON.stringify(r.commandPath) === JSON.stringify(request.commandPath)
+          JSON.stringify(r.commandPath) === JSON.stringify(prepared.request.commandPath)
         );
 
-        if (isMutation(request.commandPath)) {
-          invalidateCacheForPath([request.commandPath[0]]);
+        if (isMutation(prepared.request.commandPath)) {
+          invalidateCacheForPath([prepared.request.commandPath[0]]);
         } else if (shouldCache(route) && result.mode === "envelope" && result.envelope.success) {
-          setCachedResult(request, result);
+          setCachedResult(prepared.request, result);
         }
 
         return result;

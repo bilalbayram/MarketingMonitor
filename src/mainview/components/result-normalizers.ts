@@ -1,4 +1,5 @@
 import type { CommandResult, StandardEnvelope, OpsEnvelope, SmokeEnvelope, StreamLine } from "../../shared/types";
+import { getCollectionRows, getCollectionRowsFromData, getResultData, parseEnvelopeLines } from "../lib/result-utils";
 
 export function isStandardEnvelope(env: any): env is StandardEnvelope {
   return env?.contract_version === "1.0";
@@ -28,11 +29,12 @@ export function getErrorMessage(result: CommandResult): string | null {
 }
 
 export function getData(result: CommandResult): any {
-  if (result.mode === "stream") return result.lines.map((l) => l.data);
-  return result.envelope.data;
+  return getResultData(result);
 }
 
 export function getContractVersion(result: CommandResult): string | null {
   if (result.mode === "stream") return null;
   return result.envelope.contract_version;
 }
+
+export { getCollectionRows, getCollectionRowsFromData, parseEnvelopeLines };

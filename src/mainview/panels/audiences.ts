@@ -1,10 +1,9 @@
-import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/types";
-import { getRoutesForGroup, getRoute } from "../../shared/commands";
+import type { CommandRequest, CommandResult } from "../../shared/types";
+import { getRoute } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
-import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
-import { getSelectedAdAccountId } from "../state/account-context";
+import { getSelectedAdAccountId, isPowerUserMode } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -26,6 +25,8 @@ export function renderAudiencesPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
+  const powerUser = isPowerUserMode();
+  const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "list" || tab.id === "get");
   let activeTab: TabId = "list";
   let getPrefillId: string | null = null;
 
@@ -59,7 +60,7 @@ export function renderAudiencesPanel(
 
   function renderTabs(): void {
     tabBar.innerHTML = "";
-    for (const tab of TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.className = `subcmd-tab${activeTab === tab.id ? " active" : ""}`;
       btn.textContent = tab.label;
@@ -133,7 +134,7 @@ export function renderAudiencesPanel(
           flags: Object.keys(flags).length > 0 ? flags : undefined,
         });
 
-        renderListResult(tableContainer, result, acct || "");
+        renderListResult(tableContainer, result);
         renderResult(resultArea, result);
       } finally {
         fetchBtn.disabled = false;
@@ -146,18 +147,32 @@ export function renderAudiencesPanel(
 
   function renderListResult(
     tableContainer: HTMLElement,
-    result: CommandResult,
-    accountId: string
+    result: CommandResult
   ): void {
-    const data = getData(result);
-    const rows: any[] = Array.isArray(data) ? data : data ? [data] : [];
+    const payload = getData(result);
+    const rows: any[] = Array.isArray(payload?.audiences)
+      ? [...payload.audiences].sort(sortByUpdatedDesc)
+      : Array.isArray(payload)
+        ? payload
+        : payload
+          ? [payload]
+          : [];
 
     if (rows.length === 0) {
       tableContainer.innerHTML = `<div class="text-muted mt-sm">No audiences found.</div>`;
       return;
     }
 
-    // Build a custom table with action column
+    const section = document.createElement("div");
+
+    const summaryBar = document.createElement("div");
+    summaryBar.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:0 0 16px;";
+    summaryBar.appendChild(summaryCard("Audiences", String(rows.length)));
+    summaryBar.appendChild(summaryCard("Pages Fetched", String(payload?.paging?.pages_fetched ?? 1)));
+    summaryBar.appendChild(summaryCard("Items Fetched", String(payload?.paging?.items_fetched ?? rows.length)));
+    summaryBar.appendChild(summaryCard("Operation", String(payload?.operation ?? "list")));
+    section.appendChild(summaryBar);
+
     const wrapper = document.createElement("div");
     wrapper.className = "data-table-wrapper";
 
@@ -171,7 +186,7 @@ export function renderAudiencesPanel(
         for (const key of Object.keys(row)) allCols.add(key);
       }
     }
-    const priority = ["id", "name", "subtype", "approximate_count", "description", "created_time"];
+    const priority = ["id", "name", "subtype", "retention_days", "time_updated"];
     const columns = priority.filter((c) => allCols.has(c));
     for (const c of allCols) {
       if (!columns.includes(c)) columns.push(c);
@@ -199,7 +214,9 @@ export function renderAudiencesPanel(
       for (const col of columns) {
         const td = document.createElement("td");
         const val = row[col];
-        if (typeof val === "object" && val !== null) {
+        if (col === "time_updated") {
+          td.textContent = formatUpdatedTime(val);
+        } else if (typeof val === "object" && val !== null) {
           td.textContent = JSON.stringify(val);
           td.title = JSON.stringify(val, null, 2);
         } else {
@@ -221,17 +238,18 @@ export function renderAudiencesPanel(
         })
       );
 
-      actionTd.appendChild(
-        actionButton("Delete", "btn-danger", async () => {
-          await executeFn({
-            commandPath: ["audience", "delete"],
-            flags: { "audience-id": String(row.id) },
-          });
-          // Refresh the list by clicking Fetch
-          const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
-          fetchBtn?.click();
-        })
-      );
+      if (powerUser) {
+        actionTd.appendChild(
+          actionButton("Delete", "btn-danger", async () => {
+            await executeFn({
+              commandPath: ["audience", "delete"],
+              flags: { "audience-id": String(row.id) },
+            });
+            const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
+            fetchBtn?.click();
+          })
+        );
+      }
 
       tr.appendChild(actionTd);
       tbody.appendChild(tr);
@@ -240,7 +258,8 @@ export function renderAudiencesPanel(
     wrapper.appendChild(table);
 
     tableContainer.innerHTML = "";
-    tableContainer.appendChild(wrapper);
+    section.appendChild(wrapper);
+    tableContainer.appendChild(section);
   }
 
   // ── Get tab ────────────────────────────────────────────
@@ -383,6 +402,49 @@ export function renderAudiencesPanel(
       }
     });
     return btn;
+  }
+
+  function summaryCard(label: string, value: string): HTMLElement {
+    const card = document.createElement("div");
+    card.style.cssText = "padding:12px 14px;border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-tertiary);";
+
+    const valueEl = document.createElement("div");
+    valueEl.style.cssText = "font-size:20px;font-weight:700;color:var(--text-primary);";
+    valueEl.textContent = value;
+
+    const labelEl = document.createElement("div");
+    labelEl.style.cssText = "margin-top:4px;font-size:12px;color:var(--text-secondary);";
+    labelEl.textContent = label;
+
+    card.appendChild(valueEl);
+    card.appendChild(labelEl);
+    return card;
+  }
+
+  function formatUpdatedTime(value: unknown): string {
+    const timestamp = parseUpdatedTime(value);
+    return timestamp ? timestamp.toLocaleString() : value == null ? "" : String(value);
+  }
+
+  function parseUpdatedTime(value: unknown): Date | null {
+    if (typeof value === "number") {
+      const millis = value > 1_000_000_000_000 ? value : value * 1000;
+      const date = new Date(millis);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    if (typeof value === "string" && value.trim()) {
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    return null;
+  }
+
+  function sortByUpdatedDesc(a: any, b: any): number {
+    const aTime = parseUpdatedTime(a.time_updated)?.getTime() ?? 0;
+    const bTime = parseUpdatedTime(b.time_updated)?.getTime() ?? 0;
+    return bTime - aTime;
   }
 
   // ── Init ─────────────────────────────────────────────

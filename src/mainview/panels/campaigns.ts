@@ -1,10 +1,10 @@
-import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/types";
-import { getRoutesForGroup, getRoute } from "../../shared/commands";
+import type { CommandRequest, CommandResult } from "../../shared/types";
+import { getRoute } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
-import { renderDataTable } from "../components/data-table";
-import { getData } from "../components/result-normalizers";
-import { getSelectedAdAccountId } from "../state/account-context";
+import { getCollectionRows } from "../components/result-normalizers";
+import { getSelectedAdAccountId, isPowerUserMode } from "../state/account-context";
+import { toGraphAccountId } from "../lib/meta-ids";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -28,6 +28,8 @@ export function renderCampaignsPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
+  const powerUser = isPowerUserMode();
+  const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "list");
   let activeTab: TabId = "list";
   let clonePrefillId: string | null = null;
 
@@ -61,7 +63,7 @@ export function renderCampaignsPanel(
 
   function renderTabs(): void {
     tabBar.innerHTML = "";
-    for (const tab of TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.className = `subcmd-tab${activeTab === tab.id ? " active" : ""}`;
       btn.textContent = tab.label;
@@ -122,24 +124,36 @@ export function renderCampaignsPanel(
 
     // Fetch handler
     async function doFetch(): Promise<void> {
-      const flags: Record<string, string | boolean | number> = {};
-      const acct = getSelectedAdAccountId();
-      if (acct) flags["account-id"] = acct;
       const status = statusSelect.value;
-      if (status) flags["effective-status"] = status;
       const name = nameInput.value.trim();
-      if (name) flags["name"] = name;
+      const accountId = toGraphAccountId(getSelectedAdAccountId());
+
+      if (!accountId) {
+        tableContainer.innerHTML = `<div class="text-muted mt-sm">Select an ad account from the sidebar first.</div>`;
+        return;
+      }
 
       fetchBtn.disabled = true;
       fetchBtn.textContent = "Fetching...";
 
       try {
         const result = await executeFn({
-          commandPath: ["campaign", "list"],
-          flags: Object.keys(flags).length > 0 ? flags : undefined,
+          commandPath: ["api", "get"],
+          args: [`/${accountId}/campaigns`],
+          flags: {
+            fields: "id,name,status,effective_status,objective,created_time",
+            "page-size": 100,
+            "follow-next": true,
+          },
         });
 
-        renderListResult(tableContainer, result, acct || "");
+        renderListResult(
+          tableContainer,
+          getCollectionRows(result, ["data"])
+            .filter((row) => matchesStatus(row, status))
+            .filter((row) => matchesName(row, name))
+            .sort(sortByCreatedTimeDesc)
+        );
         renderResult(resultArea, result);
       } finally {
         fetchBtn.disabled = false;
@@ -152,12 +166,8 @@ export function renderCampaignsPanel(
 
   function renderListResult(
     tableContainer: HTMLElement,
-    result: CommandResult,
-    accountId: string
+    rows: any[]
   ): void {
-    const data = getData(result);
-    const rows: any[] = Array.isArray(data) ? data : data ? [data] : [];
-
     if (rows.length === 0) {
       tableContainer.innerHTML = `<div class="text-muted mt-sm">No campaigns found.</div>`;
       return;
@@ -191,9 +201,11 @@ export function renderCampaignsPanel(
       th.textContent = col;
       headerRow.appendChild(th);
     }
-    const actionTh = document.createElement("th");
-    actionTh.textContent = "Actions";
-    headerRow.appendChild(actionTh);
+    if (powerUser) {
+      const actionTh = document.createElement("th");
+      actionTh.textContent = "Actions";
+      headerRow.appendChild(actionTh);
+    }
     thead.appendChild(headerRow);
     table.appendChild(thead);
 
@@ -219,48 +231,49 @@ export function renderCampaignsPanel(
       }
 
       // Action buttons cell
-      const actionTd = document.createElement("td");
-      actionTd.className = "flex gap-sm";
+      if (powerUser) {
+        const actionTd = document.createElement("td");
+        actionTd.className = "flex gap-sm";
 
-      const effectiveStatus = String(
-        row.effective_status ?? row.status ?? ""
-      ).toUpperCase();
+        const effectiveStatus = String(
+          row.effective_status ?? row.status ?? ""
+        ).toUpperCase();
 
-      if (effectiveStatus === "ACTIVE") {
+        if (effectiveStatus === "ACTIVE") {
+          actionTd.appendChild(
+            actionButton("Pause", "btn-secondary", async () => {
+              await executeFn({
+                commandPath: ["campaign", "pause"],
+                flags: { "campaign-id": String(row.id) },
+              });
+              const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
+              fetchBtn?.click();
+            })
+          );
+        } else if (effectiveStatus === "PAUSED") {
+          actionTd.appendChild(
+            actionButton("Resume", "btn-secondary", async () => {
+              await executeFn({
+                commandPath: ["campaign", "resume"],
+                flags: { "campaign-id": String(row.id) },
+              });
+              const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
+              fetchBtn?.click();
+            })
+          );
+        }
+
         actionTd.appendChild(
-          actionButton("Pause", "btn-secondary", async () => {
-            await executeFn({
-              commandPath: ["campaign", "pause"],
-              flags: { "campaign-id": String(row.id) },
-            });
-            // Refresh the list by clicking Fetch
-            const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
-            fetchBtn?.click();
+          actionButton("Clone", "btn-secondary", () => {
+            clonePrefillId = String(row.id);
+            activeTab = "clone";
+            renderTabs();
+            renderContent();
           })
         );
-      } else if (effectiveStatus === "PAUSED") {
-        actionTd.appendChild(
-          actionButton("Resume", "btn-secondary", async () => {
-            await executeFn({
-              commandPath: ["campaign", "resume"],
-              flags: { "campaign-id": String(row.id) },
-            });
-            const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
-            fetchBtn?.click();
-          })
-        );
+
+        tr.appendChild(actionTd);
       }
-
-      actionTd.appendChild(
-        actionButton("Clone", "btn-secondary", () => {
-          clonePrefillId = String(row.id);
-          activeTab = "clone";
-          renderTabs();
-          renderContent();
-        })
-      );
-
-      tr.appendChild(actionTd);
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
@@ -371,6 +384,23 @@ export function renderCampaignsPanel(
       ARCHIVED: "deleted",
     };
     return map[status] || "";
+  }
+
+  function matchesStatus(row: any, selectedStatus: string): boolean {
+    if (!selectedStatus) return true;
+    const status = String(row.effective_status ?? row.status ?? "").toUpperCase();
+    return selectedStatus === "PAUSED" ? status.includes("PAUSED") : status === selectedStatus;
+  }
+
+  function matchesName(row: any, filterText: string): boolean {
+    if (!filterText) return true;
+    return String(row.name ?? "").toLowerCase().includes(filterText.toLowerCase());
+  }
+
+  function sortByCreatedTimeDesc(a: any, b: any): number {
+    const aTime = Date.parse(String(a.created_time ?? "")) || 0;
+    const bTime = Date.parse(String(b.created_time ?? "")) || 0;
+    return bTime - aTime;
   }
 
   // ── Init ─────────────────────────────────────────────

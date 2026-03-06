@@ -1,10 +1,10 @@
-import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/types";
-import { getRoutesForGroup, getRoute } from "../../shared/commands";
+import type { CommandRequest, CommandResult } from "../../shared/types";
+import { getRoute } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
-import { renderDataTable } from "../components/data-table";
-import { getData } from "../components/result-normalizers";
-import { getSelectedAdAccountId } from "../state/account-context";
+import { getCollectionRows } from "../components/result-normalizers";
+import { getSelectedAdAccountId, isPowerUserMode } from "../state/account-context";
+import { toGraphAccountId } from "../lib/meta-ids";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -26,6 +26,8 @@ export function renderAdsetsPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
+  const powerUser = isPowerUserMode();
+  const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "list");
   let activeTab: TabId = "list";
 
   // Root structure
@@ -58,7 +60,7 @@ export function renderAdsetsPanel(
 
   function renderTabs(): void {
     tabBar.innerHTML = "";
-    for (const tab of TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.className = `subcmd-tab${activeTab === tab.id ? " active" : ""}`;
       btn.textContent = tab.label;
@@ -92,7 +94,10 @@ export function renderAdsetsPanel(
     filterBar.style.flexWrap = "wrap";
     filterBar.style.padding = "8px 0";
 
-    const campaignInput = createInput("Campaign ID", "Campaign ID");
+    const campaignSelect = createSelect("Campaign", [
+      { value: "", label: "All active campaigns" },
+    ]);
+    campaignSelect.disabled = true;
     const statusSelect = createSelect("Status", [
       { value: "", label: "All" },
       { value: "ACTIVE", label: "Active" },
@@ -106,7 +111,7 @@ export function renderAdsetsPanel(
     fetchBtn.className = "btn btn-primary";
     fetchBtn.textContent = "Fetch";
 
-    filterBar.appendChild(labeled("Campaign ID", campaignInput));
+    filterBar.appendChild(labeled("Campaign", campaignSelect));
     filterBar.appendChild(labeled("Status", statusSelect));
     filterBar.appendChild(labeled("Name", nameInput));
     filterBar.appendChild(fetchBtn);
@@ -118,28 +123,42 @@ export function renderAdsetsPanel(
     tableContainer.className = "mt-md";
     contentArea.appendChild(tableContainer);
 
+    void populateCampaignOptions(campaignSelect);
+
     // Fetch handler
     async function doFetch(): Promise<void> {
-      const flags: Record<string, string | boolean | number> = {};
-      const acct = getSelectedAdAccountId();
-      if (acct) flags["account-id"] = acct;
-      const campaignId = campaignInput.value.trim();
-      if (campaignId) flags["campaign-id"] = campaignId;
       const status = statusSelect.value;
-      if (status) flags["effective-status"] = status;
       const name = nameInput.value.trim();
-      if (name) flags["name"] = name;
+      const campaignId = campaignSelect.value;
+      const accountId = toGraphAccountId(getSelectedAdAccountId());
+
+      if (!accountId) {
+        tableContainer.innerHTML = `<div class="text-muted mt-sm">Select an ad account from the sidebar first.</div>`;
+        return;
+      }
 
       fetchBtn.disabled = true;
       fetchBtn.textContent = "Fetching...";
 
       try {
         const result = await executeFn({
-          commandPath: ["adset", "list"],
-          flags: Object.keys(flags).length > 0 ? flags : undefined,
+          commandPath: ["api", "get"],
+          args: [`/${accountId}/adsets`],
+          flags: {
+            fields: "id,name,campaign_id,effective_status,daily_budget,lifetime_budget,created_time",
+            "page-size": 100,
+            "follow-next": true,
+          },
         });
 
-        renderListResult(tableContainer, result);
+        renderListResult(
+          tableContainer,
+          getCollectionRows(result, ["data"])
+            .filter((row) => matchesCampaign(row, campaignId))
+            .filter((row) => matchesStatus(row, status))
+            .filter((row) => matchesName(row, name))
+            .sort(sortByCreatedTimeDesc)
+        );
         renderResult(resultArea, result);
       } finally {
         fetchBtn.disabled = false;
@@ -152,11 +171,8 @@ export function renderAdsetsPanel(
 
   function renderListResult(
     tableContainer: HTMLElement,
-    result: CommandResult
+    rows: any[]
   ): void {
-    const data = getData(result);
-    const rows: any[] = Array.isArray(data) ? data : data ? [data] : [];
-
     if (rows.length === 0) {
       tableContainer.innerHTML = `<div class="text-muted mt-sm">No ad sets found.</div>`;
       return;
@@ -190,9 +206,11 @@ export function renderAdsetsPanel(
       th.textContent = col;
       headerRow.appendChild(th);
     }
-    const actionTh = document.createElement("th");
-    actionTh.textContent = "Actions";
-    headerRow.appendChild(actionTh);
+    if (powerUser) {
+      const actionTh = document.createElement("th");
+      actionTh.textContent = "Actions";
+      headerRow.appendChild(actionTh);
+    }
     thead.appendChild(headerRow);
     table.appendChild(thead);
 
@@ -218,39 +236,40 @@ export function renderAdsetsPanel(
       }
 
       // Action buttons cell
-      const actionTd = document.createElement("td");
-      actionTd.className = "flex gap-sm";
+      if (powerUser) {
+        const actionTd = document.createElement("td");
+        actionTd.className = "flex gap-sm";
 
-      const effectiveStatus = String(
-        row.effective_status ?? row.status ?? ""
-      ).toUpperCase();
+        const effectiveStatus = String(
+          row.effective_status ?? row.status ?? ""
+        ).toUpperCase();
 
-      if (effectiveStatus === "ACTIVE") {
-        actionTd.appendChild(
-          actionButton("Pause", "btn-secondary", async () => {
-            await executeFn({
-              commandPath: ["adset", "pause"],
-              flags: { "adset-id": String(row.id) },
-            });
-            // Refresh the list by clicking Fetch
-            const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
-            fetchBtn?.click();
-          })
-        );
-      } else if (effectiveStatus === "PAUSED") {
-        actionTd.appendChild(
-          actionButton("Resume", "btn-secondary", async () => {
-            await executeFn({
-              commandPath: ["adset", "resume"],
-              flags: { "adset-id": String(row.id) },
-            });
-            const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
-            fetchBtn?.click();
-          })
-        );
+        if (effectiveStatus === "ACTIVE") {
+          actionTd.appendChild(
+            actionButton("Pause", "btn-secondary", async () => {
+              await executeFn({
+                commandPath: ["adset", "pause"],
+                flags: { "adset-id": String(row.id) },
+              });
+              const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
+              fetchBtn?.click();
+            })
+          );
+        } else if (effectiveStatus === "PAUSED") {
+          actionTd.appendChild(
+            actionButton("Resume", "btn-secondary", async () => {
+              await executeFn({
+                commandPath: ["adset", "resume"],
+                flags: { "adset-id": String(row.id) },
+              });
+              const fetchBtn = contentArea.querySelector(".btn-primary") as HTMLButtonElement | null;
+              fetchBtn?.click();
+            })
+          );
+        }
+
+        tr.appendChild(actionTd);
       }
-
-      tr.appendChild(actionTd);
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
@@ -350,6 +369,81 @@ export function renderAdsetsPanel(
       ARCHIVED: "deleted",
     };
     return map[status] || "";
+  }
+
+  async function populateCampaignOptions(select: HTMLSelectElement): Promise<void> {
+    const accountId = toGraphAccountId(getSelectedAdAccountId());
+    if (!accountId) {
+      setSelectOptions(select, [{ value: "", label: "Select an ad account first" }]);
+      select.disabled = true;
+      return;
+    }
+
+    setSelectOptions(select, [{ value: "", label: "Loading active campaigns..." }]);
+    select.disabled = true;
+
+    try {
+      const result = await executeFn({
+        commandPath: ["api", "get"],
+        args: [`/${accountId}/campaigns`],
+        flags: {
+          fields: "id,name,effective_status",
+          "page-size": 100,
+          "follow-next": true,
+        },
+      });
+
+      const options = getCollectionRows(result, ["data"])
+        .filter((row) => String(row.effective_status ?? "").toUpperCase() === "ACTIVE")
+        .sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")))
+        .map((row) => ({
+          value: String(row.id),
+          label: `${row.name || row.id} (${row.id})`,
+        }));
+
+      setSelectOptions(select, [
+        { value: "", label: "All active campaigns" },
+        ...options,
+      ]);
+      select.disabled = false;
+    } catch {
+      setSelectOptions(select, [{ value: "", label: "Unable to load campaigns" }]);
+      select.disabled = true;
+    }
+  }
+
+  function setSelectOptions(
+    select: HTMLSelectElement,
+    options: { value: string; label: string }[]
+  ): void {
+    select.innerHTML = "";
+    for (const option of options) {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label;
+      select.appendChild(element);
+    }
+  }
+
+  function matchesCampaign(row: any, campaignId: string): boolean {
+    return !campaignId || String(row.campaign_id ?? "") === campaignId;
+  }
+
+  function matchesStatus(row: any, selectedStatus: string): boolean {
+    if (!selectedStatus) return true;
+    const status = String(row.effective_status ?? row.status ?? "").toUpperCase();
+    return selectedStatus === "PAUSED" ? status.includes("PAUSED") : status === selectedStatus;
+  }
+
+  function matchesName(row: any, filterText: string): boolean {
+    if (!filterText) return true;
+    return String(row.name ?? "").toLowerCase().includes(filterText.toLowerCase());
+  }
+
+  function sortByCreatedTimeDesc(a: any, b: any): number {
+    const aTime = Date.parse(String(a.created_time ?? "")) || 0;
+    const bTime = Date.parse(String(b.created_time ?? "")) || 0;
+    return bTime - aTime;
   }
 
   // ── Init ─────────────────────────────────────────────

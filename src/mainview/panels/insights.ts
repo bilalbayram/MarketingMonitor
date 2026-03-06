@@ -1,8 +1,9 @@
 import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderDataTable } from "../components/data-table";
 import { renderResult } from "../components/result-panel";
-import { getData } from "../components/result-normalizers";
+import { getCollectionRows, getData, parseEnvelopeLines } from "../components/result-normalizers";
 import { getSelectedAdAccountId } from "../state/account-context";
+import { toNumericAccountId } from "../lib/meta-ids";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 export type ExportFn = (data: string, format: string, name: string) => Promise<void>;
@@ -25,6 +26,11 @@ const LEVELS: { label: string; value: string }[] = [
   { label: "Campaign", value: "campaign" },
   { label: "Ad Set", value: "adset" },
   { label: "Ad", value: "ad" },
+];
+
+const METRIC_PACKS: { label: string; value: string }[] = [
+  { label: "Basic", value: "basic" },
+  { label: "Quality", value: "quality" },
 ];
 
 // ── Main render ───────────────────────────────────────────
@@ -78,7 +84,7 @@ export function renderInsightsPanel(
     const section = el("div", "mt-md");
 
     const actions = el("div", "form-actions");
-    const discoverBtn = el("button", "btn btn-primary");
+    const discoverBtn = el("button", "btn btn-primary") as HTMLButtonElement;
     discoverBtn.textContent = "Discover Accounts";
     actions.appendChild(discoverBtn);
     section.appendChild(actions);
@@ -176,7 +182,7 @@ export function renderInsightsPanel(
 
     // Account ID (pre-filled from global context)
     const ctxAccountId = getSelectedAdAccountId();
-    const accountIdInput = inputRow(section, "Account ID", "text", "act_123456789", ctxAccountId || selectedAccountId);
+    const accountIdInput = inputRow(section, "Account ID", "text", "2263372117253305", ctxAccountId || selectedAccountId);
 
     // Level
     const levelSelect = selectRow(section, "Level", LEVELS);
@@ -185,7 +191,7 @@ export function renderInsightsPanel(
     const dateSelect = selectRow(section, "Date Preset", DATE_PRESETS);
 
     // Metric Pack
-    const metricPackInput = inputRow(section, "Metric Pack", "text", "performance");
+    const metricPackSelect = selectRow(section, "Metric Pack", METRIC_PACKS);
 
     // Breakdowns
     const breakdownsInput = inputRow(section, "Breakdowns", "text", "age,gender");
@@ -212,11 +218,9 @@ export function renderInsightsPanel(
     section.appendChild(asyncRow);
 
     // Profile
-    const profileInput = inputRow(section, "Profile", "text", "");
-
     // Actions
     const actions = el("div", "form-actions mt-md");
-    const executeBtn = el("button", "btn btn-primary");
+    const executeBtn = el("button", "btn btn-primary") as HTMLButtonElement;
     executeBtn.textContent = "Execute";
     actions.appendChild(executeBtn);
 
@@ -233,7 +237,7 @@ export function renderInsightsPanel(
 
     // Execute handler
     executeBtn.addEventListener("click", async () => {
-      const accountId = accountIdInput.value.trim();
+      const accountId = toNumericAccountId(accountIdInput.value.trim());
       if (!accountId) {
         resultsArea.innerHTML = "";
         const warn = el("div", "text-sm");
@@ -253,9 +257,8 @@ export function renderInsightsPanel(
         level: levelSelect.value,
         "date-preset": dateSelect.value,
       };
-
-      const mp = metricPackInput.value.trim();
-      if (mp) flags["metric-pack"] = mp;
+      accountIdInput.value = accountId;
+      flags["metric-pack"] = metricPackSelect.value;
 
       const bd = breakdownsInput.value.trim();
       if (bd) flags["breakdowns"] = bd;
@@ -269,24 +272,25 @@ export function renderInsightsPanel(
       if (asyncCheckbox.checked) flags["async"] = true;
 
       const globalFlags: CommandRequest["globalFlags"] = { output: "json" };
-      const prof = profileInput.value.trim();
-      if (prof) globalFlags.profile = prof;
 
       try {
         const result = await executeFn({
-          commandPath: ["insights", "query"],
+          commandPath: ["insights", "run"],
           flags,
           globalFlags,
         });
 
         resultsArea.innerHTML = "";
 
-        const data = getData(result);
-        const rows: any[] = Array.isArray(data) ? data : data ? [data] : [];
+        const rows = normalizeInsightsRows(result);
         lastResultData = rows;
 
         if (rows.length > 0) {
-          renderDataTable(resultsArea, rows);
+          renderInsightsResults(resultsArea, rows, {
+            accountId,
+            level: levelSelect.options[levelSelect.selectedIndex]?.text || levelSelect.value,
+            datePreset: dateSelect.options[dateSelect.selectedIndex]?.text || dateSelect.value,
+          });
           if (exportFn) exportBtn.style.display = "";
         } else {
           renderResult(resultsArea, result);
@@ -362,6 +366,91 @@ export function renderInsightsPanel(
     row.appendChild(select);
     parent.appendChild(row);
     return select;
+  }
+
+  function normalizeInsightsRows(result: CommandResult): any[] {
+    const rows = getCollectionRows(result, ["data"]);
+    if (rows.length > 0 && rows.every((row) => row && typeof row === "object")) {
+      return rows;
+    }
+
+    return parseEnvelopeLines(result.rawOutput)
+      .filter((env) => env.success && env.data && typeof env.data === "object")
+      .map((env) => env.data);
+  }
+
+  function renderInsightsResults(
+    parent: HTMLElement,
+    rows: any[],
+    meta: { accountId: string; level: string; datePreset: string }
+  ): void {
+    const section = el("div");
+
+    const summaryBar = el("div");
+    summaryBar.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px;";
+    summaryBar.appendChild(summaryCard("Rows", rows.length.toString()));
+    summaryBar.appendChild(summaryCard("Account", meta.accountId));
+    summaryBar.appendChild(summaryCard("Level", meta.level));
+    summaryBar.appendChild(summaryCard("Range", summarizeDateRange(rows) || meta.datePreset));
+
+    const spend = sumMetric(rows, "spend");
+    if (spend !== null) {
+      summaryBar.appendChild(summaryCard("Spend", spend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
+    }
+
+    const impressions = sumMetric(rows, "impressions");
+    if (impressions !== null) {
+      summaryBar.appendChild(summaryCard("Impressions", impressions.toLocaleString()));
+    }
+
+    section.appendChild(summaryBar);
+
+    const tableContainer = el("div");
+    renderDataTable(tableContainer, rows);
+    section.appendChild(tableContainer);
+
+    parent.appendChild(section);
+  }
+
+  function summaryCard(label: string, value: string): HTMLElement {
+    const card = el("div");
+    card.style.cssText = "padding:12px 14px;border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-tertiary);";
+
+    const valueEl = el("div");
+    valueEl.style.cssText = "font-size:20px;font-weight:700;color:var(--text-primary);";
+    valueEl.textContent = value;
+
+    const labelEl = el("div");
+    labelEl.style.cssText = "margin-top:4px;font-size:12px;color:var(--text-secondary);";
+    labelEl.textContent = label;
+
+    card.appendChild(valueEl);
+    card.appendChild(labelEl);
+    return card;
+  }
+
+  function summarizeDateRange(rows: any[]): string | null {
+    const starts = rows.map((row) => row.date_start).filter(Boolean);
+    const stops = rows.map((row) => row.date_stop).filter(Boolean);
+    if (starts.length === 0 || stops.length === 0) return null;
+
+    const start = starts.reduce((current, value) => String(value) < current ? String(value) : current, String(starts[0]));
+    const stop = stops.reduce((current, value) => String(value) > current ? String(value) : current, String(stops[0]));
+    return `${start} to ${stop}`;
+  }
+
+  function sumMetric(rows: any[], key: string): number | null {
+    const values = rows
+      .map((row) => {
+        const raw = row[key];
+        if (raw == null || raw === "") return null;
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) ? parsed : null;
+      })
+      .filter((value): value is number => value !== null);
+
+    if (values.length === 0) return null;
+    return values.reduce((sum, value) => sum + value, 0);
   }
 
   render();

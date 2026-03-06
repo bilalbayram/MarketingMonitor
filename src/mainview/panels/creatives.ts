@@ -2,13 +2,17 @@ import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/t
 import { getRoute } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
-import { getSelectedAdAccountId } from "../state/account-context";
+import { renderDataTable } from "../components/data-table";
+import { getCollectionRows } from "../components/result-normalizers";
+import { getSelectedAdAccountId, isPowerUserMode } from "../state/account-context";
+import { toGraphAccountId } from "../lib/meta-ids";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
 // ── Tab definitions ──────────────────────────────────────
 
 const TABS = [
+  { id: "list", label: "List", routeId: "api.get" },
   { id: "upload", label: "Upload Image", routeId: "creative.upload" },
   { id: "uploadVideo", label: "Upload Video", routeId: "creative.uploadVideo" },
   { id: "create", label: "Create Creative", routeId: "creative.create" },
@@ -22,7 +26,9 @@ export function renderCreativesPanel(
   container: HTMLElement,
   executeFn: PanelExecuteFn
 ): void {
-  let activeTab: TabId = "upload";
+  const powerUser = isPowerUserMode();
+  const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id === "list");
+  let activeTab: TabId = "list";
 
   // Root structure
   const panel = document.createElement("div");
@@ -54,7 +60,7 @@ export function renderCreativesPanel(
 
   function renderTabs(): void {
     tabBar.innerHTML = "";
-    for (const tab of TABS) {
+    for (const tab of visibleTabs) {
       const btn = document.createElement("button");
       btn.className = `subcmd-tab${activeTab === tab.id ? " active" : ""}`;
       btn.textContent = tab.label;
@@ -73,6 +79,9 @@ export function renderCreativesPanel(
     resultArea.innerHTML = "";
 
     switch (activeTab) {
+      case "list":
+        renderListTab();
+        break;
       case "upload":
         renderUploadImageTab();
         break;
@@ -86,6 +95,52 @@ export function renderCreativesPanel(
   }
 
   // ── Upload Image tab ───────────────────────────────────
+
+  function renderListTab(): void {
+    const filterBar = document.createElement("div");
+    filterBar.className = "form-row flex items-center gap-sm";
+    filterBar.style.flexWrap = "wrap";
+    filterBar.style.padding = "8px 0";
+
+    const fetchBtn = document.createElement("button");
+    fetchBtn.className = "btn btn-primary";
+    fetchBtn.textContent = "Fetch Creatives";
+    filterBar.appendChild(fetchBtn);
+    contentArea.appendChild(filterBar);
+
+    const tableContainer = document.createElement("div");
+    tableContainer.className = "mt-md";
+    contentArea.appendChild(tableContainer);
+
+    fetchBtn.addEventListener("click", async () => {
+      const accountId = toGraphAccountId(getSelectedAdAccountId());
+      if (!accountId) {
+        tableContainer.innerHTML = `<div class="text-muted mt-sm">Select an ad account from the sidebar first.</div>`;
+        return;
+      }
+
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = "Fetching...";
+
+      try {
+        const result = await executeFn({
+          commandPath: ["api", "get"],
+          args: [`/${accountId}/adcreatives`],
+          flags: {
+            fields: "id,name,title,body,status,image_hash,thumbnail_url,object_type,object_story_spec,asset_feed_spec",
+            "page-size": 100,
+            "follow-next": true,
+          },
+        });
+
+        renderCreativeListResult(tableContainer, result);
+        renderResult(resultArea, result);
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = "Fetch Creatives";
+      }
+    });
+  }
 
   function renderUploadImageTab(): void {
     const form = document.createElement("div");
@@ -218,7 +273,7 @@ export function renderCreativesPanel(
       const name = nameInput.value.trim();
       if (name) flags["name"] = name;
       if (checkbox.checked) {
-        flags["wait"] = true;
+        flags["wait-ready"] = true;
         const timeout = timeoutInput.value.trim();
         if (timeout) flags["timeout"] = timeout;
         const pollInterval = pollIntervalInput.value.trim();
@@ -288,6 +343,20 @@ export function renderCreativesPanel(
     wrapper.appendChild(label);
     wrapper.appendChild(control);
     return wrapper;
+  }
+
+  function renderCreativeListResult(
+    tableContainer: HTMLElement,
+    result: CommandResult
+  ): void {
+    const rows = getCollectionRows(result, ["data"]);
+
+    if (rows.length === 0) {
+      tableContainer.innerHTML = `<div class="text-muted mt-sm">No creatives found.</div>`;
+      return;
+    }
+
+    renderDataTable(tableContainer, rows);
   }
 
   // ── Init ─────────────────────────────────────────────

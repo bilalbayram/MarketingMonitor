@@ -14,13 +14,22 @@
             <span class="brand-icon">&#9889;</span>
             <span class="brand-text">Marketing Monitor</span>
           </div>
-          <div class="sidebar-profile" id="sidebar-profile">
-            <span class="profile-label">Profile:</span>
-            <span class="profile-value" id="profile-name">--</span>
-          </div>
-          <div class="sidebar-account" id="sidebar-account" style="display:none;">
-            <label class="form-label" style="font-size:11px;">Ad Account</label>
-            <select class="form-select" id="account-selector"></select>
+          <div class="sidebar-context">
+            <div class="sidebar-context-section">
+              <div class="sidebar-section-label">Mode</div>
+              <div class="mode-switch" id="mode-switch">
+                <button class="mode-switch-btn active" id="mode-read-only" type="button">Read Only</button>
+                <button class="mode-switch-btn" id="mode-power-user" type="button">Power User</button>
+              </div>
+            </div>
+            <div class="sidebar-context-section" id="sidebar-profile">
+              <label class="sidebar-section-label" for="profile-selector">Profile</label>
+              <select class="form-select sidebar-select" id="profile-selector"></select>
+            </div>
+            <div class="sidebar-context-section" id="sidebar-account" style="display:none;">
+              <label class="sidebar-section-label" for="account-selector">Ad Account</label>
+              <select class="form-select sidebar-select" id="account-selector"></select>
+            </div>
           </div>
         </div>
         <nav class="sidebar-nav" id="sidebar-nav"></nav>
