@@ -36,6 +36,9 @@ export default {
 			bundleCEF: false,
 		},
 	},
+	release: {
+		baseUrl: "https://github.com/bilalbayram/MarketingMonitor/releases/latest/download",
+	},
 	scripts: {
 		preBuild: "scripts/electrobun-prebuild.ts",
 	},
