@@ -5,6 +5,7 @@ import type {
   AIConversation,
   AIConversationWithMessages,
 } from "../../shared/types";
+import { getAIConversationAuthCompatibility } from "../../shared/types";
 import {
   appendAIChatAssistantDelta,
   appendAIChatMessage,
@@ -67,6 +68,11 @@ type AIChatRPC = {
       title: string;
     }) => Promise<AIConversation | null>;
     aiChatDeleteConversation: (params: { conversationId: string }) => Promise<{ success: boolean }>;
+    aiChatRebindConversation: (params: {
+      conversationId: string;
+      profileName: string | null;
+      accountId: string | null;
+    }) => Promise<AIConversation>;
     aiChatSendMessage: (params: {
       conversationId?: string;
       text: string;
@@ -315,7 +321,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
 
     // Subtitle
-    const nextSubtitle = renderHeaderSubtitle(state.authInfo, turnState);
+    const nextSubtitle = renderHeaderStatusLine(activeConversation, turnState);
     if (!prev || refs.subtitleEl.textContent !== nextSubtitle) {
       refs.subtitleEl.textContent = nextSubtitle;
     }
@@ -666,6 +672,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "delete-conversation":
         deleteConversation(getAIChatState().activeConversationId || "");
         return;
+      case "rebind-conversation":
+        rebindConversation();
+        return;
       case "save-auth":
         await saveAuth();
         return;
@@ -822,6 +831,51 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     });
   }
 
+  function rebindConversation(): void {
+    const state = getAIChatState();
+    const activeConversationId = state.activeConversationId;
+    const conversation = state.conversations.find((item) => item.id === activeConversationId);
+    if (!conversation) return;
+
+    const turnState = activeConversationId ? state.turnStateByConversation[activeConversationId] : undefined;
+    if (turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval")) {
+      options.showToast("Wait for the current AI turn to finish before rebinding this conversation.", "warning");
+      return;
+    }
+
+    const nextProfile = options.getProfileName();
+    const nextAccountId = options.getAccountId();
+    const authInfo = state.authInfo;
+    const authSummary = authInfo?.hasApiKey
+      ? `${authInfo.providerName} • ${authInfo.model}`
+      : "No AI provider configured";
+
+    options.showConfirmModal({
+      title: "Rebind Conversation",
+      body: `
+        <div class="ai-chat-confirm-body">
+          <div><strong>Pinned now:</strong> ${escapeHtml(formatConversationContext(conversation))}</div>
+          <div><strong>Rebind to:</strong> ${escapeHtml(formatPendingRebindContext(nextProfile, nextAccountId, authSummary))}</div>
+        </div>
+      `,
+      confirmLabel: "Rebind",
+      cancelLabel: "Cancel",
+      onConfirm: async () => {
+        try {
+          const nextConversation = await options.rpc.request.aiChatRebindConversation({
+            conversationId: conversation.id,
+            profileName: nextProfile,
+            accountId: nextAccountId,
+          });
+          upsertAIChatConversation(nextConversation);
+          options.showToast("Conversation rebound to current app context.", "success");
+        } catch (error) {
+          options.showToast(getErrorMessage(error), "error");
+        }
+      },
+    });
+  }
+
   async function saveAuth(): Promise<void> {
     try {
       const authInfo = await options.rpc.request.aiSaveApiKey({
@@ -832,6 +886,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       });
       setAIChatAuthInfo(authInfo);
       syncAuthDraft(authInfo);
+      await refreshConversationList();
       setAIChatConfigOpen(false);
       options.showToast("AI provider settings saved.", "success");
     } catch (error) {
@@ -860,6 +915,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         const authInfo = await options.rpc.request.aiGetAuthInfo({});
         setAIChatAuthInfo(authInfo);
         syncAuthDraft(authInfo);
+        await refreshConversationList();
         setAIChatConfigOpen(false);
         void fetchModels();
         options.showToast("Logged in with OpenAI.", "success");
@@ -1023,6 +1079,11 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
   }
 
+  async function refreshConversationList(): Promise<void> {
+    const conversations = await options.rpc.request.aiChatListConversations({});
+    setAIChatConversations(conversations);
+  }
+
   async function applyEvent(event: AIChatEvent): Promise<void> {
     switch (event.type) {
       case "turnStarted":
@@ -1153,13 +1214,88 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
 
 // ── Rendering helpers (pure functions) ───────────────────
 
-function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: string } | undefined): string {
-  if (!authInfo?.hasApiKey) return "Provider setup required";
-  if (turnState?.status === "streaming") return `${authInfo.model} streaming`;
+function renderSelectionLine(label: string, value: string | null): string {
+  return `${label}: ${value || `No ${label.toLowerCase()}`}`;
+}
+
+function renderPinnedContextLine(conversation: AIConversation | null): string {
+  if (!conversation) return "No pinned conversation selected";
+  return `Pinned: ${conversation.profileName || "No profile"} • ${conversation.accountId || "No account"}`;
+}
+
+function renderHeaderStatusLine(
+  conversation: AIConversation | null,
+  turnState: { status: string } | undefined
+): string {
+  if (!conversation) return "Send a message to start a pinned conversation";
+  if (turnState?.status === "streaming") return `Running with ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
   if (turnState?.status === "awaiting-approval") return "Waiting for approval";
-  if (turnState?.status === "failed") return "Last turn failed";
-  if (turnState?.status === "cancelled") return "Turn cancelled";
-  return `${authInfo.providerName} · ${authInfo.model}`;
+
+  if (turnState?.status === "failed") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • last turn failed`;
+  if (turnState?.status === "cancelled") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • turn cancelled`;
+  return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
+}
+
+function getSelectionMismatchNotice(
+  conversation: AIConversation,
+  currentProfile: string | null,
+  currentAccountId: string | null
+): string | null {
+  const profileChanged = (conversation.profileName || "") !== (currentProfile || "");
+  const accountChanged = (conversation.accountId || "") !== (currentAccountId || "");
+  if (!profileChanged && !accountChanged) return null;
+
+  return `This conversation stays pinned to ${conversation.profileName || "No profile"} / ${conversation.accountId || "No account"} while the app is on ${currentProfile || "No profile"} / ${currentAccountId || "No account"}.`;
+}
+
+function getSendBlockedReason(params: {
+  activeConversation: AIConversation | null;
+  authInfo: AIAuthInfo | null;
+  authCompatibility: { compatible: boolean; blockingReason: string | null };
+  turnState: { status: string } | undefined;
+}): string | null {
+  if (params.turnState && params.turnState.status !== "failed" && params.turnState.status !== "cancelled") {
+    return params.turnState.status === "awaiting-approval"
+      ? "Approve, deny, or cancel the current turn before sending again."
+      : "Wait for the current AI turn to finish before sending again.";
+  }
+
+  if (params.activeConversation) {
+    return params.authCompatibility.compatible ? null : params.authCompatibility.blockingReason;
+  }
+
+  if (!params.authInfo?.hasApiKey) {
+    return "Save AI provider settings before starting a conversation.";
+  }
+
+  return null;
+}
+
+function getComposerPlaceholder(
+  activeConversation: AIConversation | null,
+  authInfo: AIAuthInfo | null,
+  sendBlockedReason: string | null
+): string {
+  if (sendBlockedReason) return sendBlockedReason;
+  if (activeConversation) {
+    return `Ask about ${activeConversation.accountId || "the pinned account"}...`;
+  }
+  if (authInfo?.hasApiKey) {
+    return "Ask about the current app selection...";
+  }
+  return "Save AI provider settings to begin";
+}
+
+function formatConversationContext(conversation: AIConversation): string {
+  return `${conversation.profileName || "No profile"} / ${conversation.accountId || "No account"} / ${conversation.providerName || "Unknown provider"} / ${conversation.model || "No model"}`;
+}
+
+function formatPendingRebindContext(
+  profileName: string | null,
+  accountId: string | null,
+  authSummary: string
+): string {
+  return `${profileName || "No profile"} / ${accountId || "No account"} / ${authSummary}`;
 }
 
 /** Returns a placeholder div that will be hydrated into a Dropdown after innerHTML */

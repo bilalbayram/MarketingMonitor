@@ -5,6 +5,7 @@ import type {
   AIChatDeleteConversationParams,
   AIChatEvent,
   AIChatGetConversationParams,
+  AIChatRebindConversationParams,
   AIChatRenameConversationParams,
   AIChatRespondToApprovalParams,
   AIChatSendMessageParams,
@@ -90,6 +91,7 @@ type MarketingMonitorRPC = {
       aiChatCreateConversation: { params: AIChatCreateConversationParams; response: AIConversation };
       aiChatRenameConversation: { params: AIChatRenameConversationParams; response: AIConversation | null };
       aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRebindConversation: { params: AIChatRebindConversationParams; response: AIConversation };
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };
@@ -105,6 +107,10 @@ type MarketingMonitorRPC = {
         response: Array<{ id: string; name: string; provider: string }>;
       };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
+      checkForUpdate: { params: {}; response: { updateAvailable: boolean; version: string; hash: string; error: string } };
+      downloadUpdate: { params: {}; response: { updateAvailable: boolean; updateReady: boolean; error: string } };
+      applyUpdate: { params: {}; response: { success: boolean; error: string } };
+      getAppVersion: { params: {}; response: { version: string; channel: string } };
     };
     messages: {};
   };
@@ -114,6 +120,7 @@ type MarketingMonitorRPC = {
       commandOutput: { requestId: string; line: string };
       commandComplete: { requestId: string; result: CommandResult };
       aiChatEvent: AIChatEvent;
+      updateStatus: { status: string; message: string; progress?: number };
     };
   };
 };
@@ -140,6 +147,18 @@ let cliAvailable = false;
 let authProfiles: AuthProfileSummary[] = [];
 let cleanupCurrentPanel: (() => void) | null = null;
 const mediaAssetRequests = new Map<string, Promise<string | null>>();
+
+// Update state
+let lastUpdateStatus: { status: string; message: string; progress?: number } | null = null;
+
+rpc.addMessageListener("updateStatus", (event: { status: string; message: string; progress?: number }) => {
+  lastUpdateStatus = event;
+  const progressEl = document.getElementById("update-progress-text");
+  if (progressEl) {
+    const progressSuffix = event.progress != null ? ` (${Math.round(event.progress * 100)}%)` : "";
+    progressEl.textContent = `${event.message}${progressSuffix}`;
+  }
+});
 
 type InternalCommandRequest = CommandRequest & {
   __silent?: boolean;
@@ -590,6 +609,13 @@ async function boot() {
     if (!cliAvailable) {
       showMetaCliSetup();
     }
+
+    // Auto-check for app updates (non-blocking)
+    electrobun.rpc!.request.checkForUpdate({}).then((updateResult: { updateAvailable: boolean; error: string }) => {
+      if (updateResult.updateAvailable && !updateResult.error) {
+        showToast("Update available — open Settings to install", "info");
+      }
+    }).catch((err) => { console.warn("[updater] boot check failed:", err); });
   } catch (err) {
     console.error("Boot error:", err);
   }
@@ -1113,9 +1139,10 @@ async function showSettings() {
   updateBreadcrumb("Settings");
 
   try {
-    const [settings, cliInfo] = await Promise.all([
+    const [settings, cliInfo, appVersionInfo] = await Promise.all([
       electrobun.rpc!.request.getSettings({}),
       electrobun.rpc!.request.getMetaCLIInfo({}),
+      electrobun.rpc!.request.getAppVersion({}).catch(() => ({ version: "dev", channel: "dev" })),
     ]);
     appSettings = settings;
     const panel = document.createElement("div");
@@ -1179,6 +1206,24 @@ async function showSettings() {
           <div class="form-help">Show a tray icon in the macOS menu bar for quick access.</div>
         </div>
       </div>
+      <div class="settings-group mt-lg">
+        <div class="settings-group-title">App Updates</div>
+        <div class="settings-status-card">
+          <div class="settings-status-row">
+            <span>Version</span>
+            <span>${escapeHtml(appVersionInfo.version)}</span>
+          </div>
+          <div class="settings-status-row">
+            <span>Channel</span>
+            <span>${escapeHtml(appVersionInfo.channel)}</span>
+          </div>
+        </div>
+        <div id="update-result" class="mt-sm"></div>
+        <div id="update-progress-text" class="form-help mt-sm"></div>
+        <div class="form-actions mt-sm">
+          <button class="btn btn-secondary" id="s-check-update">Check for Updates</button>
+        </div>
+      </div>
       <div class="form-actions">
         <button class="btn btn-primary" id="s-save">Save Settings</button>
       </div>
@@ -1186,6 +1231,17 @@ async function showSettings() {
 
     mainBody.innerHTML = "";
     mainBody.appendChild(panel);
+
+    // Replay last update progress into the freshly-rendered element
+    if (lastUpdateStatus) {
+      const progressEl = document.getElementById("update-progress-text");
+      if (progressEl) {
+        const suffix = lastUpdateStatus.progress != null
+          ? ` (${Math.round(lastUpdateStatus.progress * 100)}%)`
+          : "";
+        progressEl.textContent = `${lastUpdateStatus.message}${suffix}`;
+      }
+    }
 
     document.getElementById("s-install-metacli")?.addEventListener("click", async () => {
       const button = document.getElementById("s-install-metacli") as HTMLButtonElement | null;
@@ -1197,6 +1253,101 @@ async function showSettings() {
       await refreshCliState();
       await resolveProfilesAndContext();
       await showSettings();
+    });
+
+    document.getElementById("s-check-update")?.addEventListener("click", async () => {
+      const btn = document.getElementById("s-check-update") as HTMLButtonElement;
+      const resultEl = document.getElementById("update-result")!;
+      btn.disabled = true;
+      btn.textContent = "Checking\u2026";
+      resultEl.innerHTML = "";
+
+      try {
+        const info = await electrobun.rpc!.request.checkForUpdate({});
+        if (info.error) {
+          const card = document.createElement("div");
+          card.className = "settings-status-card";
+          const badge = document.createElement("span");
+          badge.className = "settings-status-badge warning";
+          badge.textContent = info.error;
+          card.appendChild(badge);
+          resultEl.appendChild(card);
+          btn.textContent = "Check for Updates";
+          btn.disabled = false;
+        } else if (info.updateAvailable) {
+          const card = document.createElement("div");
+          card.className = "settings-status-card";
+          const header = document.createElement("div");
+          header.className = "settings-status-header";
+          const badge = document.createElement("span");
+          badge.className = "settings-status-badge ok";
+          badge.textContent = "Update available";
+          const version = document.createElement("span");
+          version.className = "text-muted";
+          version.textContent = info.version || info.hash.slice(0, 8);
+          header.appendChild(badge);
+          header.appendChild(version);
+          card.appendChild(header);
+          resultEl.appendChild(card);
+
+          const actions = document.createElement("div");
+          actions.className = "form-actions mt-sm";
+          const dlBtn = document.createElement("button");
+          dlBtn.className = "btn btn-primary";
+          dlBtn.textContent = "Download & Install";
+          actions.appendChild(dlBtn);
+          resultEl.appendChild(actions);
+
+          btn.textContent = "Check for Updates";
+          btn.disabled = false;
+          dlBtn.addEventListener("click", async () => {
+            btn.disabled = true;
+            dlBtn.disabled = true;
+            dlBtn.textContent = "Downloading\u2026";
+            try {
+              const dlResult = await electrobun.rpc!.request.downloadUpdate({});
+              if (dlResult.error) {
+                showToast(`Update error: ${dlResult.error}`, "error");
+                dlBtn.textContent = "Download & Install";
+                dlBtn.disabled = false;
+                btn.disabled = false;
+              } else if (dlResult.updateReady) {
+                dlBtn.textContent = "Restart to Update";
+                dlBtn.disabled = false;
+                dlBtn.addEventListener("click", async () => {
+                  dlBtn.disabled = true;
+                  dlBtn.textContent = "Restarting\u2026";
+                  const applyResult = await electrobun.rpc!.request.applyUpdate({});
+                  if (!applyResult.success) {
+                    showToast(`Restart failed: ${applyResult.error}`, "error");
+                    dlBtn.textContent = "Restart to Update";
+                    dlBtn.disabled = false;
+                  }
+                }, { once: true });
+              }
+            } catch (err: any) {
+              showToast(`Download failed: ${err.message}`, "error");
+              dlBtn.textContent = "Download & Install";
+              dlBtn.disabled = false;
+              btn.disabled = false;
+            }
+          }, { once: true });
+        } else {
+          const card = document.createElement("div");
+          card.className = "settings-status-card";
+          const badge = document.createElement("span");
+          badge.className = "settings-status-badge ok";
+          badge.textContent = "You're on the latest version";
+          card.appendChild(badge);
+          resultEl.appendChild(card);
+          btn.textContent = "Check for Updates";
+          btn.disabled = false;
+        }
+      } catch (err: any) {
+        showToast(`Update check failed: ${err.message}`, "error");
+        btn.textContent = "Check for Updates";
+        btn.disabled = false;
+      }
     });
 
     document.getElementById("s-save")!.addEventListener("click", async () => {

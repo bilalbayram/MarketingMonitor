@@ -4,7 +4,9 @@ import {
   Utils,
   ApplicationMenu,
   Tray,
+  Updater,
   type RPCSchema,
+  type UpdateStatusEntry,
 } from "electrobun/bun";
 import { join } from "path";
 import type {
@@ -13,10 +15,12 @@ import type {
   AIChatDeleteConversationParams,
   AIChatEvent,
   AIChatGetConversationParams,
+  AIChatRebindConversationParams,
   AIChatRenameConversationParams,
   AIChatRespondToApprovalParams,
   AIChatSendMessageParams,
   AIChatSendMessageResult,
+  AIConversation,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -51,12 +55,14 @@ import {
   deleteAIChatConversation,
   getAIChatConversation,
   getAIChatConversations,
+  rebindAIChatConversation,
   renameAIChatConversation,
   respondToAIApproval,
   sendAIChatMessage,
   setAIChatEventEmitter,
 } from "./ai";
 import { clearAIAuth, getAIAuthInfo, saveAIApiKey, saveOAuthModelChoice, startOAuthFlow, fetchAvailableModels, type ModelInfo } from "./ai-auth";
+import { getHomeDir } from "./runtime";
 
 // Initialize database
 initDB();
@@ -217,6 +223,7 @@ type MarketingMonitorRPC = {
       aiChatCreateConversation: { params: AIChatCreateConversationParams; response: ReturnType<typeof createEmptyAIConversation> };
       aiChatRenameConversation: { params: AIChatRenameConversationParams; response: ReturnType<typeof renameAIChatConversation> };
       aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRebindConversation: { params: AIChatRebindConversationParams; response: AIConversation };
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
@@ -232,6 +239,10 @@ type MarketingMonitorRPC = {
         response: ModelInfo[];
       };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
+      checkForUpdate: { params: {}; response: { updateAvailable: boolean; version: string; hash: string; error: string } };
+      downloadUpdate: { params: {}; response: { updateAvailable: boolean; updateReady: boolean; error: string } };
+      applyUpdate: { params: {}; response: { success: boolean; error: string } };
+      getAppVersion: { params: {}; response: { version: string; channel: string } };
     };
     messages: {};
   }>;
@@ -241,6 +252,7 @@ type MarketingMonitorRPC = {
       commandOutput: { requestId: string; line: string };
       commandComplete: { requestId: string; result: CommandResult };
       aiChatEvent: AIChatEvent;
+      updateStatus: { status: string; message: string; progress?: number };
     };
   }>;
 };
@@ -292,7 +304,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
 
       pickFile: async ({ allowedTypes }) => {
         const paths = await Utils.openFileDialog({
-          startingFolder: Bun.env["HOME"] || "/",
+          startingFolder: getHomeDir() || "/",
           canChooseFiles: true,
           canChooseDirectory: false,
           allowsMultipleSelection: false,
@@ -302,7 +314,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
 
       exportResults: async ({ data, format, name }) => {
         const chosenPaths = await Utils.openFileDialog({
-          startingFolder: Bun.env["HOME"] || "/",
+          startingFolder: getHomeDir() || "/",
           canChooseFiles: false,
           canChooseDirectory: true,
           allowsMultipleSelection: false,
@@ -381,6 +393,8 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
         success: deleteAIChatConversation(conversationId),
       }),
 
+      aiChatRebindConversation: (params) => rebindAIChatConversation(params)!,
+
       aiChatRespondToApproval: (params) => respondToAIApproval(params),
 
       aiGetAuthInfo: () => getAIAuthInfo(),
@@ -395,6 +409,58 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       aiStartOAuth: async () => startOAuthFlow(),
       aiListModels: async (params) => fetchAvailableModels(params),
       aiSaveOAuthModel: ({ model }) => saveOAuthModelChoice(model),
+
+      checkForUpdate: async () => {
+        try {
+          const info = await Updater.checkForUpdate();
+          return {
+            updateAvailable: info?.updateAvailable ?? false,
+            version: info?.version ?? "",
+            hash: info?.hash ?? "",
+            error: info?.error ?? "",
+          };
+        } catch (err: any) {
+          return { updateAvailable: false, version: "", hash: "", error: err.message ?? "Unknown error" };
+        }
+      },
+
+      downloadUpdate: async () => {
+        try {
+          await Updater.downloadUpdate();
+        } catch (err: any) {
+          const info = Updater.updateInfo();
+          return {
+            updateAvailable: info?.updateAvailable ?? false,
+            updateReady: false,
+            error: err.message ?? "Download failed",
+          };
+        }
+        const info = Updater.updateInfo();
+        return {
+          updateAvailable: info?.updateAvailable ?? false,
+          updateReady: info?.updateReady ?? false,
+          error: info?.error ?? "",
+        };
+      },
+
+      applyUpdate: async () => {
+        try {
+          await Updater.applyUpdate();
+          return { success: true, error: "" };
+        } catch (err: any) {
+          return { success: false, error: err.message ?? "Apply failed" };
+        }
+      },
+
+      getAppVersion: async () => {
+        try {
+          const version = await Updater.localInfo.version();
+          const channel = await Updater.localInfo.channel();
+          return { version, channel };
+        } catch {
+          return { version: "dev", channel: "dev" };
+        }
+      },
     },
     messages: {},
   },
@@ -407,6 +473,7 @@ ApplicationMenu.setApplicationMenu([
     label: "File",
     submenu: [
       { label: "Settings", action: "settings", accelerator: "CmdOrCtrl+," },
+      { label: "Check for Updates\u2026", action: "check-updates" },
       { type: "divider" },
       { role: "quit" },
     ],
@@ -439,6 +506,26 @@ ApplicationMenu.setApplicationMenu([
     ],
   },
 ]);
+
+ApplicationMenu.on("application-menu-clicked", async (event: any) => {
+  if (event?.action === "check-updates") {
+    try {
+      const info = await Updater.checkForUpdate();
+      const msg = info?.updateAvailable
+        ? `Update available (${info.version || info.hash?.slice(0, 8) || "new version"}). Open Settings to install.`
+        : "You're on the latest version.";
+      mainWindow?.webview?.rpc?.send.updateStatus({
+        status: info?.updateAvailable ? "update-available" : "up-to-date",
+        message: msg,
+      });
+    } catch (err: any) {
+      mainWindow?.webview?.rpc?.send.updateStatus({
+        status: "error",
+        message: `Update check failed: ${err.message ?? "Unknown error"}`,
+      });
+    }
+  }
+});
 
 // ── Tray ─────────────────────────────────────────────────
 
@@ -487,6 +574,14 @@ mainWindow = new BrowserWindow({
 
 setAIChatEventEmitter((event) => {
   mainWindow?.webview?.rpc?.send.aiChatEvent(event);
+});
+
+Updater.onStatusChange((entry: UpdateStatusEntry) => {
+  mainWindow?.webview?.rpc?.send.updateStatus({
+    status: entry.status,
+    message: entry.message,
+    progress: entry.details?.progress,
+  });
 });
 
 console.log("Marketing Monitor started!");

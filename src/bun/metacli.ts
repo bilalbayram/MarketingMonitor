@@ -9,6 +9,7 @@ import type {
   StreamLine,
 } from "../shared/types";
 import { getSettings, saveSettings } from "./db";
+import { buildProcessEnv, getHomeDir } from "./runtime";
 
 const runningProcesses = new Map<string, { proc: ReturnType<typeof Bun.spawn>; aborted: boolean }>();
 const DEFAULT_META_PATH = "meta";
@@ -17,10 +18,6 @@ const METACLI_SCHEMA_SYNC_ARGS = ["schema", "sync", "--remote-failure-policy", "
 
 function generateRequestId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-}
-
-function getHomeDir(): string {
-  return Bun.env["HOME"] || process.env["HOME"] || "";
 }
 
 function normalizeConfiguredPath(rawPath: string | null | undefined): string {
@@ -59,7 +56,7 @@ async function runLoginShell(command: string): Promise<{
   const proc = Bun.spawn([shellPath, "-lc", command], {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, HOME: getHomeDir() || process.env["HOME"] || "" },
+    env: buildProcessEnv(),
   });
 
   const [stdout, stderr] = await Promise.all([
@@ -118,7 +115,7 @@ async function getMetaVersion(metaPath: string): Promise<string | undefined> {
     const proc = Bun.spawn([metaPath, "-v"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env },
+      env: buildProcessEnv(),
     });
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -258,7 +255,7 @@ export async function executeCommand(opts: ExecuteOptions): Promise<CommandResul
   const proc = Bun.spawn(argv, {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env },
+    env: buildProcessEnv(),
   });
 
   runningProcesses.set(requestId, { proc, aborted: false });
@@ -433,7 +430,7 @@ async function syncMetaSchemaPacks(metaPath: string): Promise<
     const proc = Bun.spawn([metaPath, ...METACLI_SCHEMA_SYNC_ARGS], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env },
+      env: buildProcessEnv(),
     });
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -536,7 +533,7 @@ export async function listMetaProfiles(metaPath?: string): Promise<string[]> {
     const proc = Bun.spawn([resolvedMetaPath, "auth", "list", "--output", "json"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env },
+      env: buildProcessEnv(),
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;

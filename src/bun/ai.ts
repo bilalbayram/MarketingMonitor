@@ -1,34 +1,39 @@
 import { streamText, stepCountIs, type ToolSet } from "ai";
-import type {
-  AIApprovalDecision,
-  AIChatEvent,
-  AIChatMessage,
-  AIChatSendMessageParams,
-  AIChatSendMessageResult,
-  AIConversation,
-  AIConversationWithMessages,
+import {
+  getAIConversationAuthCompatibility,
+  type AIApprovalDecision,
+  type AIChatEvent,
+  type AIChatMessage,
+  type AIChatRebindConversationParams,
+  type AIChatSendMessageParams,
+  type AIChatSendMessageResult,
+  type AIConversation,
+  type AIConversationWithMessages,
 } from "../shared/types";
 import {
   createAIConversation,
   createAIMessage,
   deleteAIConversation,
+  deleteSharedAIAccountSnapshot,
   getAIConversation,
   getAIConversationBundle,
   getRecentAIConversationMessages,
+  getSharedAIAccountSnapshot,
   listAIConversations,
+  rebindAIConversationContext,
   renameAIConversation,
+  setSharedAIAccountSnapshot,
   updateAIMessage,
-  getConversationSnapshot,
-  setConversationSnapshot,
 } from "./db";
-import { buildConversationTitle, buildSystemPrompt, buildAccountSnapshot, isSnapshotStale, type AccountSnapshot } from "./ai-context";
+import { buildConversationTitle, buildSystemPrompt, buildAccountSnapshot, isSnapshotStale } from "./ai-context";
 import { getAIAuthInfo, resolveAIModel } from "./ai-auth";
 import {
   buildAITools,
   isMutationTool,
+  resolveAIAccountId,
+  resolveAIProfileName,
   summarizeAIToolArgs,
   type AIToolExecutionContext,
-  type AIToolName,
 } from "./ai-tools";
 
 type AIEventEmitter = (event: AIChatEvent) => void;
@@ -37,7 +42,6 @@ type ActiveTurn = {
   turnId: string;
   conversationId: string;
   assistantMessageId: string;
-  userText: string;
   profileName: string | null;
   accountId: string | null;
   abortController: AbortController;
@@ -60,8 +64,97 @@ const pendingApprovals = new Map<string, PendingApproval>();
 
 let emitEvent: AIEventEmitter = () => {};
 
+type ConversationBinding = {
+  providerName: string | null;
+  providerBaseUrl: string;
+  model: string;
+  authType: AIConversation["authType"];
+  profileName: string | null;
+  accountId: string | null;
+};
+
+type SnapshotCacheIdentity = {
+  cacheKey: string;
+  profileName: string | null;
+  accountId: string;
+};
+
 export function setAIChatEventEmitter(nextEmitter: AIEventEmitter): void {
   emitEvent = nextEmitter;
+}
+
+function hasConfiguredAIAuth(): boolean {
+  return getAIAuthInfo().hasApiKey;
+}
+
+function getCurrentConversationBinding(params: {
+  profileName?: string | null;
+  accountId?: string | null;
+}): ConversationBinding {
+  const authInfo = getAIAuthInfo();
+  const hasConfiguredAuth = authInfo.hasApiKey;
+
+  return {
+    providerName: hasConfiguredAuth ? authInfo.providerName : null,
+    providerBaseUrl: authInfo.baseUrl,
+    model: authInfo.model,
+    authType: hasConfiguredAuth ? authInfo.authType : null,
+    profileName: params.profileName ?? null,
+    accountId: params.accountId ?? null,
+  };
+}
+
+function requireConfiguredConversationBinding(
+  params: {
+    profileName?: string | null;
+    accountId?: string | null;
+  },
+  operation: string
+): ConversationBinding {
+  if (!hasConfiguredAIAuth()) {
+    throw new Error(`Save AI provider settings before you ${operation}.`);
+  }
+
+  return getCurrentConversationBinding(params);
+}
+
+function assertConversationAuthCompatible(conversation: AIConversation): void {
+  const compatibility = getAIConversationAuthCompatibility(conversation, getAIAuthInfo());
+  if (!compatibility.compatible) {
+    throw new Error(compatibility.blockingReason || "This conversation is not compatible with the current AI settings.");
+  }
+}
+
+export function getSharedAccountSnapshotIdentity(context: AIToolExecutionContext): SnapshotCacheIdentity | null {
+  if (!context.accountId) return null;
+
+  const profileName = resolveAIProfileName(context.profileName);
+  const fingerprint = JSON.stringify({
+    profileName: profileName ?? "",
+    accountId: context.accountId,
+  });
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(fingerprint);
+
+  return {
+    cacheKey: hasher.digest("hex"),
+    profileName,
+    accountId: context.accountId,
+  };
+}
+
+export function invalidateSharedAccountSnapshot(context: AIToolExecutionContext, explicitAccountId?: string): boolean {
+  const accountId = resolveAIAccountId(explicitAccountId, context.accountId);
+  if (!accountId) return false;
+
+  const identity = getSharedAccountSnapshotIdentity({
+    profileName: context.profileName,
+    accountId,
+  });
+  if (!identity) return false;
+
+  deleteSharedAIAccountSnapshot(identity.cacheKey);
+  return true;
 }
 
 export function getAIChatConversations(): AIConversation[] {
@@ -77,13 +170,15 @@ export function createEmptyAIConversation(params: {
   profileName?: string | null;
   accountId?: string | null;
 }): AIConversation {
-  const authInfo = getAIAuthInfo();
+  const binding = getCurrentConversationBinding(params);
   return createAIConversation({
     title: params.title?.trim() || "New conversation",
-    providerBaseUrl: authInfo.baseUrl,
-    model: authInfo.model,
-    profileName: params.profileName ?? null,
-    accountId: params.accountId ?? null,
+    providerName: binding.providerName,
+    providerBaseUrl: binding.providerBaseUrl,
+    model: binding.model,
+    authType: binding.authType,
+    profileName: binding.profileName,
+    accountId: binding.accountId,
   });
 }
 
@@ -100,6 +195,37 @@ export function deleteAIChatConversation(conversationId: string): boolean {
   return deleteAIConversation(conversationId);
 }
 
+export function rebindAIChatConversation(params: AIChatRebindConversationParams): AIConversation | null {
+  const activeTurn = Array.from(activeTurns.values()).find((turn) => turn.conversationId === params.conversationId);
+  if (activeTurn) {
+    throw new Error("Wait for the current AI turn to finish before rebinding this conversation.");
+  }
+
+  const binding = requireConfiguredConversationBinding(
+    {
+      profileName: params.profileName,
+      accountId: params.accountId,
+    },
+    "rebind this conversation"
+  );
+
+  const conversation = rebindAIConversationContext({
+    conversationId: params.conversationId,
+    providerName: binding.providerName,
+    providerBaseUrl: binding.providerBaseUrl,
+    model: binding.model,
+    authType: binding.authType,
+    profileName: binding.profileName,
+    accountId: binding.accountId,
+  });
+
+  if (!conversation) {
+    throw new Error("Conversation not found.");
+  }
+
+  return conversation;
+}
+
 export function sendAIChatMessage(params: AIChatSendMessageParams): AIChatSendMessageResult {
   const authInfo = getAIAuthInfo();
   if (!authInfo.hasApiKey && authInfo.authType !== "oauth") {
@@ -111,12 +237,16 @@ export function sendAIChatMessage(params: AIChatSendMessageParams): AIChatSendMe
     throw new Error("Conversation not found.");
   }
 
+  if (existingConversation) {
+    assertConversationAuthCompatible(existingConversation);
+  }
+
   const conversation = existingConversation ?? createAIConversation({
     title: buildConversationTitle(params.text),
-    providerBaseUrl: authInfo.baseUrl,
-    model: authInfo.model,
-    profileName: params.profileName ?? null,
-    accountId: params.accountId ?? null,
+    ...requireConfiguredConversationBinding({
+      profileName: params.profileName,
+      accountId: params.accountId,
+    }, "send messages"),
   });
 
   const existingTurn = Array.from(activeTurns.values()).find((turn) => turn.conversationId === conversation.id);
@@ -147,9 +277,8 @@ export function sendAIChatMessage(params: AIChatSendMessageParams): AIChatSendMe
     turnId,
     conversationId: conversation.id,
     assistantMessageId: assistantMessage.id,
-    userText: params.text,
-    profileName: conversation.profileName ?? params.profileName ?? null,
-    accountId: conversation.accountId ?? params.accountId ?? null,
+    profileName: conversation.profileName,
+    accountId: conversation.accountId,
     abortController: new AbortController(),
     pendingApprovalIds: new Set(),
   };
@@ -224,6 +353,7 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
 
   try {
     const conversation = requireConversation(turn.conversationId);
+    assertConversationAuthCompatible(conversation);
     const { model, isCodex } = resolveAIModel(conversation);
 
     const toolContext: AIToolExecutionContext = {
@@ -232,7 +362,7 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
     };
 
     // Build account snapshot if needed
-    const snapshotText = await resolveAccountSnapshot(turn.conversationId, toolContext);
+    const snapshotText = await resolveAccountSnapshot(toolContext);
 
     // Build tools with mutation approval wrappers
     const rawTools = buildAITools(toolContext);
@@ -251,7 +381,7 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
     });
 
     // Convert recent messages to AI SDK message format
-    const messages = buildModelMessages(recentMessages, turn.userText);
+    const messages = buildModelMessages(recentMessages);
 
     let stepIndex = 0;
     let finalText = "";
@@ -502,6 +632,10 @@ function wrapToolsWithApproval(
             resultPayload: result.payload,
           });
 
+          if (!result.errorMessage) {
+            invalidateSharedAccountSnapshot(toolContext, (args as Record<string, unknown>)?.accountId as string | undefined);
+          }
+
           return result;
         },
       };
@@ -558,41 +692,40 @@ async function waitForApproval(params: {
 
 // ── Account snapshot resolution ──────────────────────────
 
-async function resolveAccountSnapshot(
-  conversationId: string,
-  context: AIToolExecutionContext
+export async function resolveAccountSnapshot(
+  context: AIToolExecutionContext,
+  snapshotBuilder: typeof buildAccountSnapshot = buildAccountSnapshot
 ): Promise<string | null> {
-  if (!context.accountId) return null;
+  const identity = getSharedAccountSnapshotIdentity(context);
+  if (!identity) return null;
 
-  // Check cached snapshot
-  const cached = getConversationSnapshot(conversationId);
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached) as AccountSnapshot;
-      if (!isSnapshotStale(parsed.fetchedAt)) {
-        // Rebuild text from cached data
-        const result = await buildAccountSnapshot(context);
-        if (result) return result.text;
-      }
-    } catch {
-      // Invalid cache, rebuild
-    }
+  const cached = getSharedAIAccountSnapshot(identity.cacheKey);
+  if (cached && !isSnapshotStale(cached.fetchedAt)) {
+    return cached.summaryText;
   }
 
-  // Build fresh snapshot
-  const result = await buildAccountSnapshot(context);
+  const result = await snapshotBuilder({
+    ...context,
+    profileName: identity.profileName,
+  });
   if (!result) return null;
 
-  // Cache it
-  setConversationSnapshot(conversationId, JSON.stringify(result.snapshot));
+  setSharedAIAccountSnapshot({
+    cacheKey: identity.cacheKey,
+    profileName: identity.profileName,
+    accountId: identity.accountId,
+    snapshotJson: JSON.stringify(result.snapshot),
+    summaryText: result.text,
+    fetchedAt: result.snapshot.fetchedAt,
+  });
+
   return result.text;
 }
 
 // ── Model message building ───────────────────────────────
 
-function buildModelMessages(
-  recentMessages: AIChatMessage[],
-  currentUserText: string
+export function buildModelMessages(
+  recentMessages: AIChatMessage[]
 ): Array<{ role: "user" | "assistant"; content: string }> {
   const messages: Array<{ role: "user" | "assistant"; content: string }> = [];
 
@@ -613,7 +746,6 @@ function buildModelMessages(
     }
   }
 
-  messages.push({ role: "user", content: currentUserText });
   return messages;
 }
 

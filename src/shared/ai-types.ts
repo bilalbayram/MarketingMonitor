@@ -21,8 +21,10 @@ export type AISaveApiKeyParams = {
 export type AIConversation = {
   id: string;
   title: string;
+  providerName: string | null;
   providerBaseUrl: string;
   model: string;
+  authType: AIAuthType | null;
   profileName: string | null;
   accountId: string | null;
   createdAt: string;
@@ -97,6 +99,12 @@ export type AIChatDeleteConversationParams = {
 
 export type AIChatGetConversationParams = {
   conversationId: string;
+};
+
+export type AIChatRebindConversationParams = {
+  conversationId: string;
+  profileName: string | null;
+  accountId: string | null;
 };
 
 export type AIChatCancelTurnParams = {
@@ -199,3 +207,60 @@ export type AIChatEvent =
   | AIChatTurnCancelledEvent
   | AIChatStepStartedEvent
   | AIChatStepCompletedEvent;
+
+export type AIConversationAuthCompatibility = {
+  compatible: boolean;
+  blockingReason: string | null;
+};
+
+export function normalizeAIBaseUrl(baseUrl: string | null | undefined): string {
+  const trimmed = baseUrl?.trim() ?? "";
+  if (!trimmed) return "https://api.openai.com/v1";
+  return trimmed.endsWith("/") ? trimmed.slice(0, -1) : trimmed;
+}
+
+export function getAIConversationAuthCompatibility(
+  conversation: Pick<AIConversation, "authType" | "providerBaseUrl">,
+  authInfo: Pick<AIAuthInfo, "authType" | "baseUrl" | "hasApiKey"> | null
+): AIConversationAuthCompatibility {
+  if (!authInfo?.hasApiKey) {
+    return {
+      compatible: false,
+      blockingReason: "Save AI provider settings before continuing this conversation.",
+    };
+  }
+
+  if (!conversation.authType) {
+    return {
+      compatible: false,
+      blockingReason: "This conversation predates pinned AI auth context. Rebind it to current settings before sending.",
+    };
+  }
+
+  if (conversation.authType === "oauth") {
+    return authInfo.authType === "oauth"
+      ? { compatible: true, blockingReason: null }
+      : {
+          compatible: false,
+          blockingReason: "This conversation is pinned to OpenAI login. Rebind it to current AI settings before sending.",
+        };
+  }
+
+  if (authInfo.authType !== "api_key") {
+    return {
+      compatible: false,
+      blockingReason: "This conversation is pinned to an API-key provider. Rebind it to current AI settings before sending.",
+    };
+  }
+
+  const conversationBaseUrl = normalizeAIBaseUrl(conversation.providerBaseUrl);
+  const currentBaseUrl = normalizeAIBaseUrl(authInfo.baseUrl);
+  if (conversationBaseUrl !== currentBaseUrl) {
+    return {
+      compatible: false,
+      blockingReason: `This conversation is pinned to ${conversationBaseUrl}. Rebind it to current AI settings before sending.`,
+    };
+  }
+
+  return { compatible: true, blockingReason: null };
+}
