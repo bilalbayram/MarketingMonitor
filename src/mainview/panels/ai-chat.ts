@@ -33,6 +33,7 @@ import {
   iconSend,
 } from "../lib/icons";
 import { Dropdown } from "../components/dropdown";
+import type { DropdownOption } from "../components/dropdown";
 
 type ToastTone = "success" | "error" | "warning" | "info";
 
@@ -133,6 +134,7 @@ const SUGGESTION_CHIPS = [
 
 type ModelOption = { id: string; name: string; provider: string };
 let cachedModelOptions: ModelOption[] = [];
+let modelOptionsStatus: "idle" | "loading" | "loaded" | "failed" = "idle";
 
 /** Cached DOM references — populated once in mount() */
 type DOMRefs = {
@@ -166,6 +168,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   let prevState: AIChatState | null = null;
   let refs: DOMRefs | null = null;
   let conversationDropdown: Dropdown | null = null;
+  let modelDropdown: Dropdown | null = null;
   /** Track rendered message IDs to know what to append vs update */
   let renderedMessageIds = new Set<string>();
   let shouldAutoScroll = true;
@@ -327,6 +330,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     if (!prev || prev.configOpen !== state.configOpen || prev.authInfo !== state.authInfo) {
       if (state.configOpen) {
         refs.configContent.innerHTML = renderAuthForm(state.authInfo, authDraft);
+        mountModelDropdown();
       }
     }
 
@@ -557,6 +561,31 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     `;
   }
 
+  /** (Re-)create the model Dropdown after config innerHTML is set */
+  function mountModelDropdown(): void {
+    // Destroy previous instance
+    if (modelDropdown) {
+      modelDropdown.destroy();
+      modelDropdown = null;
+    }
+    if (!refs) return;
+    const anchor = refs.configContent.querySelector<HTMLDivElement>('[data-ref="model-selector-anchor"]');
+    if (!anchor) return;
+
+    const opts = buildModelDropdownOptions(authDraft.model);
+    modelDropdown = new Dropdown(anchor, {
+      placeholder: getModelDropdownPlaceholder(authDraft.model),
+      searchable: opts.length > 5,
+      onSelect: (value) => {
+        if (value !== null) {
+          authDraft.model = value;
+        }
+      },
+    });
+    modelDropdown.setOptions(opts);
+    modelDropdown.setValue(authDraft.model || null);
+  }
+
   // ── Event delegation ───────────────────────────────────
 
   drawer.addEventListener("click", (event) => {
@@ -581,10 +610,6 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     // Skip textarea — handled directly
     if (target.id === "ai-chat-textarea") return;
 
-    if (target instanceof HTMLSelectElement && target.name === "model") {
-      authDraft.model = target.value;
-      return;
-    }
     if (!(target instanceof HTMLInputElement)) return;
     if (target.name === "providerName") authDraft.providerName = target.value;
     if (target.name === "baseUrl") authDraft.baseUrl = target.value;
@@ -850,16 +875,25 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   }
 
   async function fetchModels(): Promise<void> {
+    modelOptionsStatus = "loading";
+    if (refs && getAIChatState().configOpen) {
+      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+      mountModelDropdown();
+    }
+
     try {
       const authInfo = getAIChatState().authInfo;
       const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
       cachedModelOptions = await options.rpc.request.aiListModels({ authType });
-      // Re-render config if open
-      if (refs && getAIChatState().configOpen) {
-        refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
-      }
+      modelOptionsStatus = "loaded";
     } catch {
-      // Silently fall back to empty list — user can still type a model ID
+      cachedModelOptions = [];
+      modelOptionsStatus = "failed";
+    }
+
+    if (refs && getAIChatState().configOpen) {
+      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+      mountModelDropdown();
     }
   }
 
@@ -1078,33 +1112,41 @@ function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: 
   return `${authInfo.providerName} · ${authInfo.model}`;
 }
 
-function renderModelSelector(currentModel: string, isOAuth: boolean): string {
-  if (cachedModelOptions.length === 0) {
-    // Always render a <select> — show current model or placeholder while loading
-    const currentOpt = currentModel
-      ? `<option value="${escapeHtml(currentModel)}" selected>${escapeHtml(currentModel)}</option>`
-      : `<option value="" disabled selected>Loading models...</option>`;
-    return `<select class="form-input" name="model">${currentOpt}</select>`;
+/** Returns a placeholder div that will be hydrated into a Dropdown after innerHTML */
+function renderModelSelectorAnchor(): string {
+  return `<div data-ref="model-selector-anchor"></div>`;
+}
+
+/** Build DropdownOption[] from cachedModelOptions (or a single-option fallback) */
+function buildModelDropdownOptions(currentModel: string): DropdownOption[] {
+  if (cachedModelOptions.length > 0) {
+    return cachedModelOptions.map((m) => ({
+      value: m.id,
+      label: m.name,
+      sublabel: m.provider,
+    }));
+  }
+  // No fetched models yet — show current model as the only option if available
+  if (currentModel) {
+    return [{ value: currentModel, label: currentModel }];
+  }
+  return [];
+}
+
+function getModelDropdownPlaceholder(currentModel: string): string {
+  if (modelOptionsStatus === "loading" && !currentModel) {
+    return "Loading models...";
   }
 
-  const grouped = new Map<string, ModelOption[]>();
-  for (const m of cachedModelOptions) {
-    const list = grouped.get(m.provider) || [];
-    list.push(m);
-    grouped.set(m.provider, list);
+  if (modelOptionsStatus === "failed" && !currentModel) {
+    return "Unable to load models";
   }
 
-  const optionHtml = isOAuth || grouped.size <= 1
-    ? cachedModelOptions.map((m) =>
-        `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
-      ).join("")
-    : Array.from(grouped.entries()).map(([provider, models]) =>
-        `<optgroup label="${escapeHtml(provider)}">${models.map((m) =>
-          `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
-        ).join("")}</optgroup>`
-      ).join("");
+  if (modelOptionsStatus === "loaded" && cachedModelOptions.length === 0 && !currentModel) {
+    return "No models available";
+  }
 
-  return `<select class="form-input" name="model">${optionHtml}</select>`;
+  return "Select model";
 }
 
 function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
@@ -1120,7 +1162,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         <div class="ai-chat-config-status ready">${oauthStatus}</div>
         <label class="ai-chat-field">
           <span>Model</span>
-          ${renderModelSelector(authDraft.model, true)}
+          ${renderModelSelectorAnchor()}
         </label>
         <div class="ai-chat-config-actions">
           <button class="header-btn" data-action="save-oauth-model" type="button">Save Model</button>
@@ -1150,7 +1192,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         </label>
         <label class="ai-chat-field">
           <span>Model</span>
-          ${renderModelSelector(authDraft.model, false)}
+          ${renderModelSelectorAnchor()}
         </label>
       </div>
       <label class="ai-chat-field">
