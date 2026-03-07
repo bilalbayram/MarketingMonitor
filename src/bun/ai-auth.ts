@@ -7,19 +7,90 @@ import {
   saveAIAuthInfo,
   getStoredOAuthTokens,
   saveOAuthTokens,
+  type OAuthTokens,
 } from "./db";
 
 const DEFAULT_PROVIDER_NAME = "OpenAI-compatible";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_MODEL = "gpt-4.1-mini";
 
-// ── OAuth Constants ──────────────────────────────────────
+// ── Codex OAuth Constants (matching OpenCode/Codex CLI) ──
 
 const OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const OAUTH_ISSUER = "https://auth.openai.com";
 const OAUTH_REDIRECT_PORT = 1455;
 const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_REDIRECT_PORT}/auth/callback`;
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
+const OAUTH_DUMMY_KEY = "codex-oauth-placeholder";
+
+// ── Models.dev for dynamic model fetching ────────────────
+
+const MODELS_DEV_URL = "https://models.dev/api.json";
+
+export type ModelInfo = {
+  id: string;
+  name: string;
+  provider: string;
+};
+
+let cachedModels: { models: ModelInfo[]; fetchedAt: number } | null = null;
+const MODEL_CACHE_TTL = 60 * 60_000; // 1 hour
+
+// Known Codex-compatible models (same as OpenCode's allowlist)
+const CODEX_MODELS: ModelInfo[] = [
+  { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", provider: "openai" },
+  { id: "gpt-5.2-codex", name: "GPT-5.2 Codex", provider: "openai" },
+  { id: "gpt-5.1-codex", name: "GPT-5.1 Codex", provider: "openai" },
+  { id: "gpt-5.1-codex-mini", name: "GPT-5.1 Codex Mini", provider: "openai" },
+  { id: "gpt-5.1-codex-max", name: "GPT-5.1 Codex Max", provider: "openai" },
+  { id: "gpt-5.4", name: "GPT-5.4", provider: "openai" },
+  { id: "gpt-5.2", name: "GPT-5.2", provider: "openai" },
+];
+
+const DEFAULT_CODEX_MODEL = "gpt-5.3-codex";
+
+export async function fetchAvailableModels(authType: "api_key" | "oauth"): Promise<ModelInfo[]> {
+  if (authType === "oauth") {
+    return CODEX_MODELS;
+  }
+
+  // For API key users, fetch from models.dev
+  if (cachedModels && Date.now() - cachedModels.fetchedAt < MODEL_CACHE_TTL) {
+    return cachedModels.models;
+  }
+
+  try {
+    const response = await fetch(MODELS_DEV_URL);
+    if (!response.ok) return cachedModels?.models ?? [];
+
+    const data = await response.json() as Record<string, {
+      models?: Record<string, {
+        id?: string;
+        name?: string;
+        status?: string;
+      }>;
+    }>;
+
+    const models: ModelInfo[] = [];
+    for (const [providerKey, providerData] of Object.entries(data)) {
+      if (!providerData?.models) continue;
+      for (const [modelId, modelData] of Object.entries(providerData.models)) {
+        if (modelData?.status === "deprecated") continue;
+        models.push({
+          id: modelData?.id ?? modelId,
+          name: modelData?.name ?? modelId,
+          provider: providerKey,
+        });
+      }
+    }
+
+    cachedModels = { models, fetchedAt: Date.now() };
+    return models;
+  } catch {
+    return cachedModels?.models ?? [];
+  }
+}
+
+// ── Auth info ────────────────────────────────────────────
 
 function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim();
@@ -33,7 +104,6 @@ function normalizeProviderName(providerName: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-
   return slug || "openai-compatible";
 }
 
@@ -43,22 +113,21 @@ export function getAIAuthInfo(): AIAuthInfo {
     return {
       providerName: DEFAULT_PROVIDER_NAME,
       baseUrl: DEFAULT_BASE_URL,
-      model: DEFAULT_MODEL,
+      model: "",
       authType: "api_key",
       hasApiKey: false,
       updatedAt: null,
     };
   }
 
-  // Check for OAuth tokens
   if (stored.authType === "oauth") {
     const tokens = getStoredOAuthTokens();
     return {
       ...stored,
-      providerName: stored.providerName || DEFAULT_PROVIDER_NAME,
+      providerName: stored.providerName || "ChatGPT (Codex)",
       baseUrl: normalizeBaseUrl(stored.baseUrl),
-      model: stored.model || DEFAULT_MODEL,
-      hasApiKey: true, // OAuth acts as having auth
+      model: stored.model || DEFAULT_CODEX_MODEL,
+      hasApiKey: true,
       oauthAccountId: tokens?.accountId ?? undefined,
       oauthExpiresAt: tokens?.expiresAt ?? undefined,
     };
@@ -68,7 +137,7 @@ export function getAIAuthInfo(): AIAuthInfo {
     ...stored,
     providerName: stored.providerName || DEFAULT_PROVIDER_NAME,
     baseUrl: normalizeBaseUrl(stored.baseUrl),
-    model: stored.model || DEFAULT_MODEL,
+    model: stored.model || "",
   };
 }
 
@@ -76,7 +145,7 @@ export function saveAIApiKey(params: AISaveApiKeyParams): AIAuthInfo {
   return saveAIAuthInfo({
     providerName: params.providerName?.trim() || DEFAULT_PROVIDER_NAME,
     baseUrl: normalizeBaseUrl(params.baseUrl),
-    model: params.model.trim() || DEFAULT_MODEL,
+    model: params.model.trim(),
     apiKey: params.apiKey.trim(),
   });
 }
@@ -85,11 +154,13 @@ export function clearAIAuth(): void {
   clearAIAuthInfo();
 }
 
+// ── Model resolution ─────────────────────────────────────
+
 export function resolveAIModel(conversation?: Pick<AIConversation, "providerBaseUrl" | "model">) {
   const authInfo = getAIAuthInfo();
 
   if (authInfo.authType === "oauth") {
-    return resolveOAuthModel(authInfo, conversation);
+    return resolveCodexModel(authInfo, conversation);
   }
 
   const apiKey = getStoredAIApiKey();
@@ -98,7 +169,11 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
   }
 
   const baseUrl = normalizeBaseUrl(conversation?.providerBaseUrl || authInfo.baseUrl);
-  const modelId = conversation?.model || authInfo.model || DEFAULT_MODEL;
+  const modelId = conversation?.model || authInfo.model;
+  if (!modelId) {
+    throw new Error("Select a model in Settings before sending messages.");
+  }
+
   const provider = createOpenAICompatible({
     name: normalizeProviderName(authInfo.providerName),
     baseURL: baseUrl,
@@ -113,62 +188,101 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
   };
 }
 
-// ── OAuth Model Resolution ───────────────────────────────
+// ── Codex model resolution with inline token refresh ─────
 
-function resolveOAuthModel(authInfo: AIAuthInfo, conversation?: Pick<AIConversation, "providerBaseUrl" | "model">) {
+function resolveCodexModel(
+  authInfo: AIAuthInfo,
+  conversation?: Pick<AIConversation, "providerBaseUrl" | "model">
+) {
   const tokens = getStoredOAuthTokens();
   if (!tokens?.accessToken) {
-    throw new Error("OAuth tokens not found. Please log in again.");
+    throw new Error("OAuth tokens not found. Please log in with OpenAI.");
   }
 
-  // Check if token needs refresh
-  if (tokens.expiresAt && new Date(tokens.expiresAt).getTime() < Date.now()) {
-    if (tokens.refreshToken) {
-      // Token expired but we have a refresh token — try refreshing synchronously is not possible,
-      // so we'll just throw and let the user re-auth. In practice, token refresh happens before this.
-      throw new Error("OAuth token expired. Please log in again.");
-    }
-    throw new Error("OAuth token expired. Please log in again.");
-  }
+  const modelId = conversation?.model || authInfo.model || DEFAULT_CODEX_MODEL;
 
-  const modelId = conversation?.model || authInfo.model || DEFAULT_MODEL;
-
-  // Create provider with custom fetch that injects OAuth headers and rewrites URL
-  const oauthFetch = createOAuthFetch(tokens.accessToken, tokens.accountId);
+  // Custom fetch that handles token refresh inline, header injection, and URL rewriting
+  const codexFetch = createCodexFetch(tokens);
 
   const provider = createOpenAICompatible({
-    name: "codex-oauth",
+    name: "codex",
     baseURL: DEFAULT_BASE_URL,
-    apiKey: "oauth-placeholder", // Required by SDK but overridden by custom fetch
-    fetch: oauthFetch,
+    apiKey: OAUTH_DUMMY_KEY,
+    fetch: codexFetch,
   });
 
   return {
-    providerName: "ChatGPT (OAuth)",
+    providerName: "ChatGPT (Codex)",
     baseUrl: DEFAULT_BASE_URL,
     modelId,
     model: provider.chatModel(modelId),
   };
 }
 
-function createOAuthFetch(accessToken: string, accountId: string | null): typeof globalThis.fetch {
+// ── Codex custom fetch (mirrors OpenCode's loader) ───────
+
+function createCodexFetch(initialTokens: OAuthTokens): typeof globalThis.fetch {
+  let currentAccess = initialTokens.accessToken;
+  let currentExpires = initialTokens.expiresAt
+    ? new Date(initialTokens.expiresAt).getTime()
+    : Date.now() + 3600_000;
+  let currentRefresh = initialTokens.refreshToken;
+  let currentAccountId = initialTokens.accountId;
+
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const headers = new Headers(init?.headers);
-
-    // Remove any existing authorization and set OAuth bearer
-    headers.delete("Authorization");
-    headers.set("Authorization", `Bearer ${accessToken}`);
-
-    if (accountId) {
-      headers.set("ChatGPT-Account-Id", accountId);
+    // 1. Strip the dummy authorization header the SDK injected
+    const headers = new Headers();
+    if (init?.headers) {
+      const source = init.headers instanceof Headers
+        ? init.headers
+        : new Headers(init.headers as HeadersInit);
+      source.forEach((value, key) => {
+        if (key.toLowerCase() !== "authorization") {
+          headers.set(key, value);
+        }
+      });
     }
 
-    // Rewrite URL to Codex endpoint
-    let targetUrl = url;
-    if (url.includes("/chat/completions") || url.includes("/responses")) {
-      targetUrl = CODEX_API_ENDPOINT;
+    // 2. Check token expiry — refresh inline if needed
+    if (!currentAccess || currentExpires < Date.now()) {
+      if (currentRefresh) {
+        const refreshed = await refreshAccessToken(currentRefresh);
+        if (refreshed) {
+          currentAccess = refreshed.access_token;
+          currentExpires = Date.now() + (refreshed.expires_in ?? 3600) * 1000;
+          if (refreshed.refresh_token) currentRefresh = refreshed.refresh_token;
+          const newAccountId = extractAccountId(refreshed);
+          if (newAccountId) currentAccountId = newAccountId;
+
+          // Persist refreshed tokens
+          saveOAuthTokens({
+            accessToken: currentAccess,
+            refreshToken: currentRefresh,
+            expiresAt: new Date(currentExpires).toISOString(),
+            accountId: currentAccountId,
+          });
+        } else {
+          throw new Error("Failed to refresh OAuth token. Please log in again.");
+        }
+      } else {
+        throw new Error("OAuth token expired and no refresh token available. Please log in again.");
+      }
     }
+
+    // 3. Inject Codex auth headers
+    headers.set("Authorization", `Bearer ${currentAccess}`);
+    if (currentAccountId) {
+      headers.set("ChatGPT-Account-Id", currentAccountId);
+    }
+
+    // 4. URL rewriting — redirect chat/completions and responses to Codex endpoint
+    const parsed = input instanceof URL
+      ? input
+      : new URL(typeof input === "string" ? input : input.url);
+    const targetUrl =
+      parsed.pathname.includes("/v1/responses") || parsed.pathname.includes("/chat/completions")
+        ? new URL(CODEX_API_ENDPOINT)
+        : parsed;
 
     return fetch(targetUrl, {
       ...init,
@@ -177,18 +291,114 @@ function createOAuthFetch(accessToken: string, accountId: string | null): typeof
   }) as typeof globalThis.fetch;
 }
 
-// ── OAuth PKCE Flow ──────────────────────────────────────
+// ── Token operations ─────────────────────────────────────
+
+type TokenResponse = {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  id_token?: string;
+};
+
+async function exchangeCodeForTokens(
+  code: string,
+  codeVerifier: string
+): Promise<TokenResponse> {
+  const response = await fetch(`${OAUTH_ISSUER}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: OAUTH_REDIRECT_URI,
+      client_id: OAUTH_CLIENT_ID,
+      code_verifier: codeVerifier,
+    }).toString(),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Token exchange failed: ${errorText}`);
+  }
+
+  return response.json() as Promise<TokenResponse>;
+}
+
+async function refreshAccessToken(refreshToken: string): Promise<TokenResponse | null> {
+  try {
+    const response = await fetch(`${OAUTH_ISSUER}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: OAUTH_CLIENT_ID,
+      }).toString(),
+    });
+
+    if (!response.ok) return null;
+    return response.json() as Promise<TokenResponse>;
+  } catch {
+    return null;
+  }
+}
+
+// ── JWT parsing (matching OpenCode's claim extraction) ────
+
+interface JwtClaims {
+  chatgpt_account_id?: string;
+  organizations?: Array<{ id: string }>;
+  "https://api.openai.com/auth"?: {
+    chatgpt_account_id?: string;
+  };
+  sub?: string;
+}
+
+function parseJwtClaims(token: string): JwtClaims | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    return JSON.parse(Buffer.from(parts[1], "base64url").toString());
+  } catch {
+    return null;
+  }
+}
+
+function extractAccountIdFromClaims(claims: JwtClaims): string | null {
+  return (
+    claims.chatgpt_account_id
+    ?? claims["https://api.openai.com/auth"]?.chatgpt_account_id
+    ?? claims.organizations?.[0]?.id
+    ?? null
+  );
+}
+
+function extractAccountId(tokens: TokenResponse): string | null {
+  // Try id_token first, then access_token
+  if (tokens.id_token) {
+    const claims = parseJwtClaims(tokens.id_token);
+    if (claims) {
+      const id = extractAccountIdFromClaims(claims);
+      if (id) return id;
+    }
+  }
+  const claims = parseJwtClaims(tokens.access_token);
+  if (claims) return extractAccountIdFromClaims(claims);
+  return null;
+}
+
+// ── PKCE ─────────────────────────────────────────────────
+
+const PKCE_CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 
 function generateCodeVerifier(): string {
-  const bytes = new Uint8Array(32);
+  const bytes = new Uint8Array(43);
   crypto.getRandomValues(bytes);
-  return base64UrlEncode(bytes);
+  return Array.from(bytes, (b) => PKCE_CHARSET[b % PKCE_CHARSET.length]).join("");
 }
 
 async function generateCodeChallenge(verifier: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(verifier);
-  const digest = await crypto.subtle.digest("SHA-256", data);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return base64UrlEncode(new Uint8Array(digest));
 }
 
@@ -200,18 +410,7 @@ function base64UrlEncode(bytes: Uint8Array): string {
     .replace(/=+$/, "");
 }
 
-function extractAccountIdFromJwt(token: string): string | null {
-  try {
-    const parts = token.split(".");
-    if (parts.length < 2) return null;
-    const payload = JSON.parse(Buffer.from(parts[1], "base64").toString());
-    return payload?.["https://api.openai.com/auth"]?.["user_id"]
-      ?? payload?.sub
-      ?? null;
-  } catch {
-    return null;
-  }
-}
+// ── OAuth PKCE browser flow ──────────────────────────────
 
 export async function startOAuthFlow(): Promise<{ success: boolean; error?: string }> {
   try {
@@ -219,7 +418,6 @@ export async function startOAuthFlow(): Promise<{ success: boolean; error?: stri
     const codeChallenge = await generateCodeChallenge(codeVerifier);
     const state = crypto.randomUUID();
 
-    // Start local HTTP server for callback
     const result = await new Promise<{ success: boolean; error?: string }>((resolve) => {
       let callbackServer: ReturnType<typeof Bun.serve> | null = null;
       const timeout = setTimeout(() => {
@@ -244,66 +442,30 @@ export async function startOAuthFlow(): Promise<{ success: boolean; error?: stri
             clearTimeout(timeout);
             callbackServer?.stop();
             resolve({ success: false, error: `OAuth error: ${error}` });
-            return new Response(htmlPage("Login Failed", `Error: ${error}. You can close this tab.`), {
-              headers: { "Content-Type": "text/html" },
-            });
+            return htmlResponse("Login Failed", `Error: ${error}. You can close this tab.`);
           }
 
           if (receivedState !== state) {
             clearTimeout(timeout);
             callbackServer?.stop();
-            resolve({ success: false, error: "Invalid OAuth state parameter." });
-            return new Response(htmlPage("Login Failed", "Invalid state parameter. You can close this tab."), {
-              headers: { "Content-Type": "text/html" },
-            });
+            resolve({ success: false, error: "Invalid OAuth state — possible CSRF attack." });
+            return htmlResponse("Login Failed", "Invalid state parameter. You can close this tab.");
           }
 
           if (!code) {
             clearTimeout(timeout);
             callbackServer?.stop();
             resolve({ success: false, error: "No authorization code received." });
-            return new Response(htmlPage("Login Failed", "No code received. You can close this tab."), {
-              headers: { "Content-Type": "text/html" },
-            });
+            return htmlResponse("Login Failed", "No code received. You can close this tab.");
           }
 
-          // Exchange code for tokens
           try {
-            const tokenResponse = await fetch(`${OAUTH_ISSUER}/oauth/token`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                grant_type: "authorization_code",
-                client_id: OAUTH_CLIENT_ID,
-                code,
-                redirect_uri: OAUTH_REDIRECT_URI,
-                code_verifier: codeVerifier,
-              }),
-            });
-
-            if (!tokenResponse.ok) {
-              const errorText = await tokenResponse.text();
-              clearTimeout(timeout);
-              callbackServer?.stop();
-              resolve({ success: false, error: `Token exchange failed: ${errorText}` });
-              return new Response(htmlPage("Login Failed", "Token exchange failed. You can close this tab."), {
-                headers: { "Content-Type": "text/html" },
-              });
-            }
-
-            const tokenData = await tokenResponse.json() as {
-              access_token: string;
-              refresh_token?: string;
-              expires_in?: number;
-              id_token?: string;
-            };
-
-            const accountId = extractAccountIdFromJwt(tokenData.id_token || tokenData.access_token);
+            const tokenData = await exchangeCodeForTokens(code, codeVerifier);
+            const accountId = extractAccountId(tokenData);
             const expiresAt = tokenData.expires_in
               ? new Date(Date.now() + tokenData.expires_in * 1000).toISOString()
               : null;
 
-            // Save OAuth tokens
             saveOAuthTokens({
               accessToken: tokenData.access_token,
               refreshToken: tokenData.refresh_token ?? null,
@@ -314,37 +476,34 @@ export async function startOAuthFlow(): Promise<{ success: boolean; error?: stri
             clearTimeout(timeout);
             callbackServer?.stop();
             resolve({ success: true });
-
-            return new Response(
-              htmlPage("Login Successful", "You are now logged in. You can close this tab and return to Marketing Monitor."),
-              { headers: { "Content-Type": "text/html" } }
+            return htmlResponse(
+              "Authorization Successful",
+              "You are now logged in. You can close this tab and return to Marketing Monitor."
             );
           } catch (exchangeError) {
             clearTimeout(timeout);
             callbackServer?.stop();
             const msg = exchangeError instanceof Error ? exchangeError.message : "Unknown error";
-            resolve({ success: false, error: `Token exchange failed: ${msg}` });
-            return new Response(htmlPage("Login Failed", "Token exchange failed. You can close this tab."), {
-              headers: { "Content-Type": "text/html" },
-            });
+            resolve({ success: false, error: msg });
+            return htmlResponse("Login Failed", "Token exchange failed. You can close this tab.");
           }
         },
       });
 
-      // Build authorization URL
+      // Build authorization URL with all params matching OpenCode/Codex CLI
       const authUrl = new URL(`${OAUTH_ISSUER}/oauth/authorize`);
+      authUrl.searchParams.set("response_type", "code");
       authUrl.searchParams.set("client_id", OAUTH_CLIENT_ID);
       authUrl.searchParams.set("redirect_uri", OAUTH_REDIRECT_URI);
-      authUrl.searchParams.set("response_type", "code");
       authUrl.searchParams.set("scope", "openid profile email offline_access");
       authUrl.searchParams.set("code_challenge", codeChallenge);
       authUrl.searchParams.set("code_challenge_method", "S256");
+      authUrl.searchParams.set("id_token_add_organizations", "true");
+      authUrl.searchParams.set("codex_cli_simplified_flow", "true");
       authUrl.searchParams.set("state", state);
       authUrl.searchParams.set("originator", "marketing-monitor");
 
-      // Open browser
-      const openCmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
-      Bun.spawn([openCmd, authUrl.toString()]);
+      Bun.spawn(["open", authUrl.toString()]);
     });
 
     return result;
@@ -356,52 +515,36 @@ export async function startOAuthFlow(): Promise<{ success: boolean; error?: stri
   }
 }
 
-export async function refreshOAuthToken(): Promise<boolean> {
+export async function refreshOAuthTokenIfNeeded(): Promise<boolean> {
   const tokens = getStoredOAuthTokens();
-  if (!tokens?.refreshToken) return false;
+  if (!tokens?.refreshToken || !tokens.expiresAt) return false;
+  if (new Date(tokens.expiresAt).getTime() > Date.now()) return true; // still valid
 
-  try {
-    const response = await fetch(`${OAUTH_ISSUER}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "refresh_token",
-        client_id: OAUTH_CLIENT_ID,
-        refresh_token: tokens.refreshToken,
-      }),
-    });
+  const refreshed = await refreshAccessToken(tokens.refreshToken);
+  if (!refreshed) return false;
 
-    if (!response.ok) return false;
+  const accountId = extractAccountId(refreshed) ?? tokens.accountId;
+  const expiresAt = refreshed.expires_in
+    ? new Date(Date.now() + refreshed.expires_in * 1000).toISOString()
+    : null;
 
-    const data = await response.json() as {
-      access_token: string;
-      refresh_token?: string;
-      expires_in?: number;
-      id_token?: string;
-    };
+  saveOAuthTokens({
+    accessToken: refreshed.access_token,
+    refreshToken: refreshed.refresh_token ?? tokens.refreshToken,
+    expiresAt,
+    accountId,
+  });
 
-    const accountId = extractAccountIdFromJwt(data.id_token || data.access_token) ?? tokens.accountId;
-    const expiresAt = data.expires_in
-      ? new Date(Date.now() + data.expires_in * 1000).toISOString()
-      : null;
-
-    saveOAuthTokens({
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token ?? tokens.refreshToken,
-      expiresAt,
-      accountId,
-    });
-
-    return true;
-  } catch {
-    return false;
-  }
+  return true;
 }
 
-function htmlPage(title: string, body: string): string {
-  return `<!DOCTYPE html>
+// ── HTML response helper ─────────────────────────────────
+
+function htmlResponse(title: string, body: string): Response {
+  const html = `<!DOCTYPE html>
 <html><head><title>${title}</title>
 <style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#e0e0e0}
 .card{text-align:center;padding:2rem;border-radius:12px;background:#16213e;box-shadow:0 4px 24px rgba(0,0,0,.3)}</style>
 </head><body><div class="card"><h1>${title}</h1><p>${body}</p></div></body></html>`;
+  return new Response(html, { headers: { "Content-Type": "text/html" } });
 }

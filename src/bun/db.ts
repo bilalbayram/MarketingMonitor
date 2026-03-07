@@ -592,10 +592,10 @@ export function getStoredOAuthTokens(): OAuthTokens | null {
   }
 }
 
-export function saveOAuthTokens(tokens: OAuthTokens): AIAuthInfo {
-  const providerName = "ChatGPT (OAuth)";
+export function saveOAuthTokens(tokens: OAuthTokens, model?: string): AIAuthInfo {
+  const providerName = "ChatGPT (Codex)";
   const baseUrl = "https://api.openai.com/v1";
-  const model = "gpt-4.1-mini";
+  const resolvedModel = model || "gpt-5.3-codex";
   const updatedAt = new Date().toISOString();
 
   const payloadJson = JSON.stringify({
@@ -609,13 +609,13 @@ export function saveOAuthTokens(tokens: OAuthTokens): AIAuthInfo {
   db.run(
     `INSERT INTO ai_provider_auth (provider_name, base_url, model, auth_type, api_key, payload_json, updated_at)
      VALUES (?, ?, ?, 'oauth', NULL, ?, ?)`,
-    [providerName, baseUrl, model, payloadJson, updatedAt]
+    [providerName, baseUrl, resolvedModel, payloadJson, updatedAt]
   );
 
   return {
     providerName,
     baseUrl,
-    model,
+    model: resolvedModel,
     authType: "oauth",
     hasApiKey: true,
     updatedAt,

@@ -37,6 +37,7 @@ type AIChatRPC = {
     }) => Promise<AIAuthInfo>;
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
     aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
+    aiListModels: (params: { authType: "api_key" | "oauth" }) => Promise<Array<{ id: string; name: string; provider: string }>>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
     aiChatCreateConversation: (params: {
@@ -109,9 +110,12 @@ type AuthDraft = {
 const EMPTY_AUTH_DRAFT: AuthDraft = {
   providerName: "OpenAI-compatible",
   baseUrl: "https://api.openai.com/v1",
-  model: "gpt-4.1-mini",
+  model: "",
   apiKey: "",
 };
+
+type ModelOption = { id: string; name: string; provider: string };
+let cachedModelOptions: ModelOption[] = [];
 
 export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHandle {
   const drawer = document.getElementById("ai-chat-drawer");
@@ -241,10 +245,13 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       return;
     }
 
+    if (target instanceof HTMLSelectElement && target.name === "model") {
+      authDraft.model = target.value;
+      return;
+    }
     if (!(target instanceof HTMLInputElement)) return;
     if (target.name === "providerName") authDraft.providerName = target.value;
     if (target.name === "baseUrl") authDraft.baseUrl = target.value;
-    if (target.name === "model") authDraft.model = target.value;
     if (target.name === "apiKey") authDraft.apiKey = target.value;
   });
 
@@ -307,9 +314,12 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "close-drawer":
         close();
         return;
-      case "toggle-config":
-        setAIChatConfigOpen(!getAIChatState().configOpen);
+      case "toggle-config": {
+        const willOpen = !getAIChatState().configOpen;
+        setAIChatConfigOpen(willOpen);
+        if (willOpen) void fetchModels();
         return;
+      }
       case "new-conversation":
         await createConversation();
         return;
@@ -475,12 +485,24 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         setAIChatAuthInfo(authInfo);
         syncAuthDraft(authInfo);
         setAIChatConfigOpen(false);
+        void fetchModels();
         options.showToast("Logged in with OpenAI.", "success");
       } else {
         options.showToast(result.error || "OAuth login failed.", "error");
       }
     } catch (error) {
       options.showToast(getErrorMessage(error), "error");
+    }
+  }
+
+  async function fetchModels(): Promise<void> {
+    try {
+      const authInfo = getAIChatState().authInfo;
+      const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
+      cachedModelOptions = await options.rpc.request.aiListModels({ authType });
+      render();
+    } catch {
+      // Silently fall back to empty list — user can still type a model ID
     }
   }
 
@@ -715,6 +737,32 @@ function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: 
   return `${authInfo.providerName} • ${authInfo.model}`;
 }
 
+function renderModelSelector(currentModel: string, isOAuth: boolean): string {
+  if (cachedModelOptions.length === 0) {
+    // Fallback to text input if models haven't loaded yet
+    return `<input class="form-input" name="model" value="${escapeHtml(currentModel)}" placeholder="e.g. gpt-4o" />`;
+  }
+
+  const grouped = new Map<string, ModelOption[]>();
+  for (const m of cachedModelOptions) {
+    const list = grouped.get(m.provider) || [];
+    list.push(m);
+    grouped.set(m.provider, list);
+  }
+
+  const optionHtml = isOAuth || grouped.size <= 1
+    ? cachedModelOptions.map((m) =>
+        `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
+      ).join("")
+    : Array.from(grouped.entries()).map(([provider, models]) =>
+        `<optgroup label="${escapeHtml(provider)}">${models.map((m) =>
+          `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
+        ).join("")}</optgroup>`
+      ).join("");
+
+  return `<select class="form-input" name="model">${optionHtml}</select>`;
+}
+
 function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
   const isOAuth = authInfo?.authType === "oauth";
   const oauthStatus = isOAuth
@@ -742,7 +790,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         </label>
         <label class="ai-chat-field">
           <span>Model</span>
-          <input class="form-input" name="model" value="${escapeHtml(authDraft.model)}" />
+          ${renderModelSelector(authDraft.model, authInfo?.authType === "oauth")}
         </label>
       </div>
       <label class="ai-chat-field">

@@ -56,7 +56,7 @@ import {
   sendAIChatMessage,
   setAIChatEventEmitter,
 } from "./ai";
-import { clearAIAuth, getAIAuthInfo, saveAIApiKey, startOAuthFlow } from "./ai-auth";
+import { clearAIAuth, getAIAuthInfo, saveAIApiKey, startOAuthFlow, fetchAvailableModels, type ModelInfo } from "./ai-auth";
 
 // Initialize database
 initDB();
@@ -222,6 +222,7 @@ type MarketingMonitorRPC = {
       aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
+      aiListModels: { params: { authType: "api_key" | "oauth" }; response: ModelInfo[] };
     };
     messages: {};
   }>;
@@ -383,6 +384,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       },
 
       aiStartOAuth: async () => startOAuthFlow(),
+      aiListModels: async ({ authType }) => fetchAvailableModels(authType),
     },
     messages: {},
   },

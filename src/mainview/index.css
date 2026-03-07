@@ -705,6 +705,11 @@ body {
   font-size: 12px;
 }
 
+.ai-chat-field select.form-input {
+  width: 100%;
+  cursor: pointer;
+}
+
 .ai-chat-config-actions {
   display: flex;
   gap: 8px;
