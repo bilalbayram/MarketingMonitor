@@ -60,6 +60,7 @@ import {
   setAIChatEventEmitter,
 } from "./ai";
 import { clearAIAuth, getAIAuthInfo, saveAIApiKey, saveOAuthModelChoice, startOAuthFlow, fetchAvailableModels, type ModelInfo } from "./ai-auth";
+import { getHomeDir } from "./runtime";
 
 // Initialize database
 initDB();
@@ -288,7 +289,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
 
       pickFile: async ({ allowedTypes }) => {
         const paths = await Utils.openFileDialog({
-          startingFolder: Bun.env["HOME"] || "/",
+          startingFolder: getHomeDir() || "/",
           canChooseFiles: true,
           canChooseDirectory: false,
           allowsMultipleSelection: false,
@@ -298,7 +299,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
 
       exportResults: async ({ data, format, name }) => {
         const chosenPaths = await Utils.openFileDialog({
-          startingFolder: Bun.env["HOME"] || "/",
+          startingFolder: getHomeDir() || "/",
           canChooseFiles: false,
           canChooseDirectory: true,
           allowsMultipleSelection: false,
