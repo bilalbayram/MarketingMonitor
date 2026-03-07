@@ -263,7 +263,8 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
       tools,
       stopWhen: stepCountIs(8),
       abortSignal: turn.abortController.signal,
-      temperature: 0.2,
+      // Codex models (reasoning) don't support temperature
+      ...(isCodex ? {} : { temperature: 0.2 }),
       // Codex Responses API requires instructions via providerOptions
       ...(isCodex && {
         providerOptions: {
