@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 // ── CSS Concatenation (runs for all builds) ─────────────
@@ -13,12 +13,27 @@ const combined = cssFiles
   .map((f) => readFileSync(join(cssDir, f), "utf-8"))
   .join("\n");
 
-writeFileSync(outFile, combined);
-console.log(`[prebuild] Concatenated ${cssFiles.length} CSS files → index.css`);
+const previous = existsSync(outFile) ? readFileSync(outFile, "utf-8") : null;
+if (previous !== combined) {
+  writeFileSync(outFile, combined);
+  console.log(`[prebuild] Concatenated ${cssFiles.length} CSS files → index.css`);
+} else {
+  console.log(`[prebuild] CSS unchanged (${cssFiles.length} files)`);
+}
+
+const buildEnv = process.env.ELECTROBUN_BUILD_ENV || "dev";
+const platformName =
+  process.platform === "darwin"
+    ? "macos"
+    : process.platform === "win32"
+      ? "windows"
+      : process.platform;
+
+mkdirSync(join(import.meta.dir, "../build", `${buildEnv}-${platformName}-${process.arch}`), {
+  recursive: true,
+});
 
 // ── Codesigning check (stable builds only) ──────────────
-const buildEnv = process.env.ELECTROBUN_BUILD_ENV || "dev";
-
 if (buildEnv !== "stable") {
   process.exit(0);
 }
