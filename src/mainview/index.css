@@ -710,6 +710,48 @@ body {
   gap: 8px;
 }
 
+.ai-chat-oauth-section {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.ai-chat-oauth-btn {
+  white-space: nowrap;
+}
+
+.ai-chat-oauth-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ai-chat-config-divider {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 0;
+  position: relative;
+}
+
+.ai-chat-config-divider::before,
+.ai-chat-config-divider::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 30%;
+  height: 1px;
+  background: var(--border-default);
+}
+
+.ai-chat-config-divider::before {
+  left: 0;
+}
+
+.ai-chat-config-divider::after {
+  right: 0;
+}
+
 .ai-chat-messages {
   flex: 1;
   overflow-y: auto;

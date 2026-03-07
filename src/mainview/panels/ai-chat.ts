@@ -36,6 +36,7 @@ type AIChatRPC = {
       apiKey: string;
     }) => Promise<AIAuthInfo>;
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
+    aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
     aiChatCreateConversation: (params: {
@@ -327,6 +328,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "clear-auth":
         await clearAuth();
         return;
+      case "start-oauth":
+        await startOAuth();
+        return;
       case "send-message":
         await sendMessage();
         return;
@@ -457,6 +461,24 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       syncAuthDraft(authInfo);
       setAIChatConfigOpen(true);
       options.showToast("AI provider settings cleared.", "success");
+    } catch (error) {
+      options.showToast(getErrorMessage(error), "error");
+    }
+  }
+
+  async function startOAuth(): Promise<void> {
+    try {
+      options.showToast("Opening browser for OpenAI login...", "info");
+      const result = await options.rpc.request.aiStartOAuth({});
+      if (result.success) {
+        const authInfo = await options.rpc.request.aiGetAuthInfo({});
+        setAIChatAuthInfo(authInfo);
+        syncAuthDraft(authInfo);
+        setAIChatConfigOpen(false);
+        options.showToast("Logged in with OpenAI.", "success");
+      } else {
+        options.showToast(result.error || "OAuth login failed.", "error");
+      }
     } catch (error) {
       options.showToast(getErrorMessage(error), "error");
     }
@@ -637,6 +659,19 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         });
         await loadConversation(event.conversationId);
         return;
+      case "stepStarted":
+        appendAIChatMessage(event.conversationId, buildEphemeralMessage(event.conversationId, {
+          id: `step-start-${event.turnId}-${event.stepIndex}`,
+          turnId: event.turnId,
+          role: "tool",
+          kind: "status",
+          text: `Step ${event.stepIndex + 1} started`,
+          jsonPayload: { stepIndex: event.stepIndex },
+          status: "completed",
+        }));
+        return;
+      case "stepCompleted":
+        return;
     }
   }
 
@@ -681,11 +716,25 @@ function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: 
 }
 
 function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
+  const isOAuth = authInfo?.authType === "oauth";
+  const oauthStatus = isOAuth
+    ? `Logged in via OAuth${authInfo?.oauthAccountId ? ` (${authInfo.oauthAccountId.slice(0, 12)}...)` : ""}${
+        authInfo?.oauthExpiresAt ? ` \u2022 expires ${formatRelativeTime(authInfo.oauthExpiresAt)}` : ""
+      }`
+    : "";
+
   return `
     <div class="ai-chat-config-card">
       <div class="ai-chat-config-status ${authInfo?.hasApiKey ? "ready" : "missing"}">
-        ${authInfo?.hasApiKey ? "API key saved" : "API key missing"}
+        ${isOAuth ? oauthStatus : authInfo?.hasApiKey ? "API key saved" : "API key missing"}
       </div>
+      <div class="ai-chat-oauth-section">
+        <button class="header-btn ai-chat-oauth-btn" data-action="start-oauth" type="button">
+          ${isOAuth ? "Re-login with OpenAI" : "Login with OpenAI"}
+        </button>
+        <span class="ai-chat-oauth-hint">Use your ChatGPT Pro/Plus subscription</span>
+      </div>
+      <div class="ai-chat-config-divider">or use an API key</div>
       <div class="ai-chat-config-grid">
         <label class="ai-chat-field">
           <span>Provider</span>
@@ -703,12 +752,12 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
       <label class="ai-chat-field">
         <span>API Key</span>
         <input class="form-input" type="password" name="apiKey" value="${escapeHtml(authDraft.apiKey)}" placeholder="${
-          authInfo?.hasApiKey ? "Saved. Enter a new key to replace it." : "sk-..."
+          authInfo?.hasApiKey && !isOAuth ? "Saved. Enter a new key to replace it." : "sk-..."
         }" />
       </label>
       <div class="ai-chat-config-actions">
         <button class="header-btn" data-action="save-auth" type="button">Save</button>
-        ${authInfo?.hasApiKey ? `<button class="header-btn" data-action="clear-auth" type="button">Clear</button>` : ""}
+        ${authInfo?.hasApiKey ? `<button class="header-btn" data-action="clear-auth" type="button">${isOAuth ? "Logout" : "Clear"}</button>` : ""}
       </div>
     </div>
   `;

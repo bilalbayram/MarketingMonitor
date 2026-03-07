@@ -140,7 +140,7 @@ const welcomePanel = document.getElementById("welcome-panel")!;
 const welcomeGrid = document.getElementById("welcome-grid")!;
 
 const aiChatDrawer = initAIChatDrawer({
-  rpc: electrobun.rpc!,
+  rpc: electrobun.rpc! as any,
   showToast,
   showInputModal,
   showConfirmModal: showModal,

@@ -35,10 +35,11 @@ export function initDB(): Database {
 }
 
 function migrate() {
-  const SCHEMA_VERSION = 3;
+  const SCHEMA_VERSION = 4;
   db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   ensureBaseSchema();
   ensureAIChatSchema();
+  ensureAIChatV2Schema();
   expirePendingAIApprovals();
   db.run(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`, [String(SCHEMA_VERSION)]);
 }
@@ -464,6 +465,18 @@ function touchAIConversation(conversationId: string, at: string): void {
   );
 }
 
+function ensureAIChatV2Schema(): void {
+  // Add context_snapshot column if it doesn't exist
+  const columns = db
+    .query<{ name: string }, []>(`PRAGMA table_info(ai_chat_conversations)`)
+    .all()
+    .map((col) => col.name);
+
+  if (!columns.includes("context_snapshot")) {
+    db.exec(`ALTER TABLE ai_chat_conversations ADD COLUMN context_snapshot TEXT`);
+  }
+}
+
 function expirePendingAIApprovals(): void {
   db.run(
     `UPDATE ai_chat_messages
@@ -537,6 +550,78 @@ export function saveAIAuthInfo(params: AISaveApiKeyParams): AIAuthInfo {
 
 export function clearAIAuthInfo(): void {
   db.run(`DELETE FROM ai_provider_auth`);
+}
+
+export type OAuthTokens = {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: string | null;
+  accountId: string | null;
+};
+
+export function getStoredOAuthTokens(): OAuthTokens | null {
+  const row = db
+    .query<AIProviderAuthRow, []>(
+      `SELECT provider_name, base_url, model, auth_type, api_key, payload_json, updated_at
+       FROM ai_provider_auth
+       WHERE auth_type = 'oauth'
+       ORDER BY updated_at DESC
+       LIMIT 1`
+    )
+    .get();
+
+  if (!row || !row.payload_json) return null;
+
+  try {
+    const payload = JSON.parse(row.payload_json) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_at?: string;
+      account_id?: string;
+    };
+    if (!payload.access_token) return null;
+
+    return {
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token ?? null,
+      expiresAt: payload.expires_at ?? null,
+      accountId: payload.account_id ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveOAuthTokens(tokens: OAuthTokens): AIAuthInfo {
+  const providerName = "ChatGPT (OAuth)";
+  const baseUrl = "https://api.openai.com/v1";
+  const model = "gpt-4.1-mini";
+  const updatedAt = new Date().toISOString();
+
+  const payloadJson = JSON.stringify({
+    access_token: tokens.accessToken,
+    refresh_token: tokens.refreshToken,
+    expires_at: tokens.expiresAt,
+    account_id: tokens.accountId,
+  });
+
+  db.run(`DELETE FROM ai_provider_auth`);
+  db.run(
+    `INSERT INTO ai_provider_auth (provider_name, base_url, model, auth_type, api_key, payload_json, updated_at)
+     VALUES (?, ?, ?, 'oauth', NULL, ?, ?)`,
+    [providerName, baseUrl, model, payloadJson, updatedAt]
+  );
+
+  return {
+    providerName,
+    baseUrl,
+    model,
+    authType: "oauth",
+    hasApiKey: true,
+    updatedAt,
+    oauthAccountId: tokens.accountId ?? undefined,
+    oauthExpiresAt: tokens.expiresAt ?? undefined,
+  };
 }
 
 export function listAIConversations(): AIConversation[] {
@@ -755,6 +840,23 @@ export function getAIMessage(messageId: string): AIChatMessage | null {
     .get(messageId);
 
   return row ? rowToAIChatMessage(row) : null;
+}
+
+export function getConversationSnapshot(conversationId: string): string | null {
+  const row = db
+    .query<{ context_snapshot: string | null }, [string]>(
+      `SELECT context_snapshot FROM ai_chat_conversations WHERE id = ?`
+    )
+    .get(conversationId);
+
+  return row?.context_snapshot ?? null;
+}
+
+export function setConversationSnapshot(conversationId: string, snapshotJson: string): void {
+  db.run(
+    `UPDATE ai_chat_conversations SET context_snapshot = ? WHERE id = ?`,
+    [snapshotJson, conversationId]
+  );
 }
 
 function parseJsonRecord(

@@ -7,6 +7,8 @@ export type AIAuthInfo = {
   authType: AIAuthType;
   hasApiKey: boolean;
   updatedAt: string | null;
+  oauthAccountId?: string;
+  oauthExpiresAt?: string;
 };
 
 export type AISaveApiKeyParams = {
@@ -172,6 +174,20 @@ export type AIChatTurnCancelledEvent = {
   turnId: string;
 };
 
+export type AIChatStepStartedEvent = {
+  type: "stepStarted";
+  conversationId: string;
+  turnId: string;
+  stepIndex: number;
+};
+
+export type AIChatStepCompletedEvent = {
+  type: "stepCompleted";
+  conversationId: string;
+  turnId: string;
+  stepIndex: number;
+};
+
 export type AIChatEvent =
   | AIChatTurnStartedEvent
   | AIChatMessageDeltaEvent
@@ -180,4 +196,6 @@ export type AIChatEvent =
   | AIChatApprovalRequestedEvent
   | AIChatTurnCompletedEvent
   | AIChatTurnFailedEvent
-  | AIChatTurnCancelledEvent;
+  | AIChatTurnCancelledEvent
+  | AIChatStepStartedEvent
+  | AIChatStepCompletedEvent;
