@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { Utils } from "electrobun/bun";
-import { join } from "path";
+import { dirname, join } from "path";
 import { mkdirSync, existsSync } from "fs";
 import type {
+  AIAuthType,
   AIAuthInfo,
   AIChatMessage,
   AIConversation,
@@ -23,23 +24,41 @@ const DB_PATH = join(dataDir, "marketing-monitor.db");
 
 let db: Database;
 
-export function initDB(): Database {
-  if (!existsSync(dataDir)) {
-    mkdirSync(dataDir, { recursive: true });
+export function initDB(databasePath?: string): Database {
+  const resolvedPath = databasePath ?? Bun.env["MARKETING_MONITOR_DB_PATH"] ?? DB_PATH;
+
+  if (db) {
+    db.close();
   }
-  db = new Database(DB_PATH, { create: true });
+
+  if (resolvedPath !== ":memory:") {
+    const targetDir = dirname(resolvedPath);
+    if (!existsSync(targetDir)) {
+      mkdirSync(targetDir, { recursive: true });
+    }
+  }
+
+  db = new Database(resolvedPath, { create: true });
   db.exec("PRAGMA journal_mode=WAL");
   db.exec("PRAGMA foreign_keys=ON");
   migrate();
   return db;
 }
 
+export function closeDB(): void {
+  if (!db) return;
+  db.close();
+  // @ts-expect-error allow tests to reopen with a new handle
+  db = undefined;
+}
+
 function migrate() {
-  const SCHEMA_VERSION = 4;
+  const SCHEMA_VERSION = 5;
   db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
   ensureBaseSchema();
   ensureAIChatSchema();
   ensureAIChatV2Schema();
+  ensureAIChatV3Schema();
   expirePendingAIApprovals();
   db.run(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`, [String(SCHEMA_VERSION)]);
 }
@@ -393,13 +412,24 @@ type AIProviderAuthRow = {
 type AIConversationRow = {
   id: string;
   title: string;
+  provider_name: string | null;
   provider_base_url: string;
   model: string;
+  auth_type: string | null;
   profile_name: string | null;
   account_id: string | null;
   created_at: string;
   updated_at: string;
   last_message_at: string;
+};
+
+type AIAccountSnapshotRow = {
+  cache_key: string;
+  profile_name: string | null;
+  account_id: string;
+  snapshot_json: string;
+  summary_text: string;
+  fetched_at: string;
 };
 
 type AIMessageRow = {
@@ -419,8 +449,10 @@ function rowToAIConversation(row: AIConversationRow): AIConversation {
   return {
     id: row.id,
     title: row.title,
+    providerName: row.provider_name,
     providerBaseUrl: row.provider_base_url,
     model: row.model,
+    authType: row.auth_type as AIAuthType | null,
     profileName: row.profile_name,
     accountId: row.account_id,
     createdAt: row.created_at,
@@ -477,6 +509,54 @@ function ensureAIChatV2Schema(): void {
   }
 }
 
+function ensureAIChatV3Schema(): void {
+  const columns = db
+    .query<{ name: string }, []>(`PRAGMA table_info(ai_chat_conversations)`)
+    .all()
+    .map((col) => col.name);
+
+  if (!columns.includes("provider_name")) {
+    db.exec(`ALTER TABLE ai_chat_conversations ADD COLUMN provider_name TEXT`);
+  }
+
+  if (!columns.includes("auth_type")) {
+    db.exec(`ALTER TABLE ai_chat_conversations ADD COLUMN auth_type TEXT`);
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ai_account_snapshots (
+      cache_key TEXT PRIMARY KEY,
+      profile_name TEXT,
+      account_id TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      summary_text TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_account_snapshots_account
+      ON ai_account_snapshots(account_id, profile_name);
+  `);
+
+  const authRow = db
+    .query<{ provider_name: string; auth_type: string }, []>(
+      `SELECT provider_name, auth_type
+       FROM ai_provider_auth
+       ORDER BY updated_at DESC
+       LIMIT 1`
+    )
+    .get();
+
+  if (!authRow) return;
+
+  db.run(
+    `UPDATE ai_chat_conversations
+     SET provider_name = COALESCE(provider_name, ?),
+         auth_type = COALESCE(auth_type, ?)
+     WHERE provider_name IS NULL OR auth_type IS NULL`,
+    [authRow.provider_name, authRow.auth_type]
+  );
+}
+
 function expirePendingAIApprovals(): void {
   db.run(
     `UPDATE ai_chat_messages
@@ -520,6 +600,19 @@ export function getStoredAIApiKey(): string | null {
   return row?.api_key ?? null;
 }
 
+export function backfillLegacyAIConversationAuthContext(params: {
+  providerName: string;
+  authType: AIAuthType;
+}): void {
+  db.run(
+    `UPDATE ai_chat_conversations
+     SET provider_name = COALESCE(provider_name, ?),
+         auth_type = COALESCE(auth_type, ?)
+     WHERE provider_name IS NULL OR auth_type IS NULL`,
+    [params.providerName, params.authType]
+  );
+}
+
 export function saveAIAuthInfo(params: AISaveApiKeyParams): AIAuthInfo {
   const providerName = params.providerName?.trim() || "OpenAI-compatible";
   const baseUrl = params.baseUrl.trim();
@@ -537,6 +630,11 @@ export function saveAIAuthInfo(params: AISaveApiKeyParams): AIAuthInfo {
      VALUES (?, ?, ?, 'api_key', ?, NULL, ?)`,
     [providerName, baseUrl, model, apiKey, updatedAt]
   );
+
+  backfillLegacyAIConversationAuthContext({
+    providerName,
+    authType: "api_key",
+  });
 
   return {
     providerName,
@@ -612,6 +710,11 @@ export function saveOAuthTokens(tokens: OAuthTokens, model?: string): AIAuthInfo
     [providerName, baseUrl, resolvedModel, payloadJson, updatedAt]
   );
 
+  backfillLegacyAIConversationAuthContext({
+    providerName,
+    authType: "oauth",
+  });
+
   return {
     providerName,
     baseUrl,
@@ -627,7 +730,7 @@ export function saveOAuthTokens(tokens: OAuthTokens, model?: string): AIAuthInfo
 export function listAIConversations(): AIConversation[] {
   return db
     .query<AIConversationRow, []>(
-      `SELECT id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
+      `SELECT id, title, provider_name, provider_base_url, model, auth_type, profile_name, account_id, created_at, updated_at, last_message_at
        FROM ai_chat_conversations
        ORDER BY updated_at DESC`
     )
@@ -638,7 +741,7 @@ export function listAIConversations(): AIConversation[] {
 export function getAIConversation(conversationId: string): AIConversation | null {
   const row = db
     .query<AIConversationRow, [string]>(
-      `SELECT id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
+      `SELECT id, title, provider_name, provider_base_url, model, auth_type, profile_name, account_id, created_at, updated_at, last_message_at
        FROM ai_chat_conversations
        WHERE id = ?`
     )
@@ -690,8 +793,10 @@ export function getAIConversationBundle(conversationId: string): AIConversationW
 
 export function createAIConversation(params: {
   title: string;
+  providerName: string | null;
   providerBaseUrl: string;
   model: string;
+  authType: AIAuthType | null;
   profileName?: string | null;
   accountId?: string | null;
 }): AIConversation {
@@ -699,13 +804,15 @@ export function createAIConversation(params: {
   const now = new Date().toISOString();
   db.run(
     `INSERT INTO ai_chat_conversations (
-      id, title, provider_base_url, model, profile_name, account_id, created_at, updated_at, last_message_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, title, provider_name, provider_base_url, model, auth_type, profile_name, account_id, created_at, updated_at, last_message_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       params.title,
+      params.providerName ?? null,
       params.providerBaseUrl,
       params.model,
+      params.authType ?? null,
       params.profileName ?? null,
       params.accountId ?? null,
       now,
@@ -730,6 +837,43 @@ export function renameAIConversation(conversationId: string, title: string): AIC
   );
 
   return getAIConversation(conversationId);
+}
+
+export function rebindAIConversationContext(params: {
+  conversationId: string;
+  providerName: string | null;
+  providerBaseUrl: string;
+  model: string;
+  authType: AIAuthType | null;
+  profileName: string | null;
+  accountId: string | null;
+}): AIConversation | null {
+  const existing = getAIConversation(params.conversationId);
+  if (!existing) return null;
+
+  const now = new Date().toISOString();
+  db.run(
+    `UPDATE ai_chat_conversations
+     SET provider_name = ?,
+         provider_base_url = ?,
+         model = ?,
+         auth_type = ?,
+         profile_name = ?,
+         account_id = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [
+      params.providerName ?? null,
+      params.providerBaseUrl,
+      params.model,
+      params.authType ?? null,
+      params.profileName,
+      params.accountId,
+      now,
+      params.conversationId,
+    ]
+  );
+  return getAIConversation(params.conversationId);
 }
 
 export function deleteAIConversation(conversationId: string): boolean {
@@ -857,6 +1001,59 @@ export function setConversationSnapshot(conversationId: string, snapshotJson: st
     `UPDATE ai_chat_conversations SET context_snapshot = ? WHERE id = ?`,
     [snapshotJson, conversationId]
   );
+}
+
+export function getSharedAIAccountSnapshot(cacheKey: string): {
+  profileName: string | null;
+  accountId: string;
+  snapshotJson: string;
+  summaryText: string;
+  fetchedAt: string;
+} | null {
+  const row = db
+    .query<AIAccountSnapshotRow, [string]>(
+      `SELECT cache_key, profile_name, account_id, snapshot_json, summary_text, fetched_at
+       FROM ai_account_snapshots
+       WHERE cache_key = ?`
+    )
+    .get(cacheKey);
+
+  if (!row) return null;
+
+  return {
+    profileName: row.profile_name,
+    accountId: row.account_id,
+    snapshotJson: row.snapshot_json,
+    summaryText: row.summary_text,
+    fetchedAt: row.fetched_at,
+  };
+}
+
+export function setSharedAIAccountSnapshot(params: {
+  cacheKey: string;
+  profileName: string | null;
+  accountId: string;
+  snapshotJson: string;
+  summaryText: string;
+  fetchedAt: string;
+}): void {
+  db.run(
+    `INSERT OR REPLACE INTO ai_account_snapshots (
+      cache_key, profile_name, account_id, snapshot_json, summary_text, fetched_at
+     ) VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      params.cacheKey,
+      params.profileName,
+      params.accountId,
+      params.snapshotJson,
+      params.summaryText,
+      params.fetchedAt,
+    ]
+  );
+}
+
+export function deleteSharedAIAccountSnapshot(cacheKey: string): void {
+  db.run(`DELETE FROM ai_account_snapshots WHERE cache_key = ?`, [cacheKey]);
 }
 
 function parseJsonRecord(

@@ -5,6 +5,7 @@ import type {
   AIConversation,
   AIConversationWithMessages,
 } from "../../shared/types";
+import { getAIConversationAuthCompatibility } from "../../shared/types";
 import {
   appendAIChatAssistantDelta,
   appendAIChatMessage,
@@ -51,6 +52,11 @@ type AIChatRPC = {
       title: string;
     }) => Promise<AIConversation | null>;
     aiChatDeleteConversation: (params: { conversationId: string }) => Promise<{ success: boolean }>;
+    aiChatRebindConversation: (params: {
+      conversationId: string;
+      profileName: string | null;
+      accountId: string | null;
+    }) => Promise<AIConversation>;
     aiChatSendMessage: (params: {
       conversationId?: string;
       text: string;
@@ -147,7 +153,26 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       state.conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
     const messages = activeConversationId ? state.messagesByConversation[activeConversationId] ?? [] : [];
     const turnState = activeConversationId ? state.turnStateByConversation[activeConversationId] : undefined;
-    const canSend = Boolean(state.authInfo?.hasApiKey) && (!turnState || turnState.status === "failed" || turnState.status === "cancelled");
+    const authCompatibility = activeConversation
+      ? getAIConversationAuthCompatibility(activeConversation, state.authInfo)
+      : {
+          compatible: Boolean(state.authInfo?.hasApiKey),
+          blockingReason: state.authInfo?.hasApiKey ? null : "Save AI provider settings before starting a conversation.",
+        };
+    const selectionMismatchNotice = activeConversation
+      ? getSelectionMismatchNotice(activeConversation, options.getProfileName(), options.getAccountId())
+      : null;
+    const sendBlockedReason = getSendBlockedReason({
+      activeConversation,
+      authInfo: state.authInfo,
+      authCompatibility,
+      turnState,
+    });
+    const canSend = !sendBlockedReason;
+    const rebindDisabled =
+      !activeConversation ||
+      !state.authInfo?.hasApiKey ||
+      Boolean(turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval"));
 
     drawer.classList.toggle("open", state.isOpen);
     drawer.innerHTML = `
@@ -158,8 +183,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
             <button class="ai-chat-new-btn" data-action="new-conversation" type="button">New</button>
           </div>
           <div class="ai-chat-rail-context">
-            <span>${escapeHtml(options.getProfileName() || "No profile")}</span>
-            <span>${escapeHtml(options.getAccountId() || "No account")}</span>
+            <div class="ai-chat-context-label">Current Selection</div>
+            <span>${escapeHtml(renderSelectionLine("Profile", options.getProfileName()))}</span>
+            <span>${escapeHtml(renderSelectionLine("Account", options.getAccountId()))}</span>
           </div>
           <div class="ai-chat-conversation-list">
             ${
@@ -175,14 +201,32 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
           <div class="ai-chat-header">
             <div>
               <div class="ai-chat-title">${escapeHtml(activeConversation?.title || "Assistant")}</div>
-              <div class="ai-chat-subtitle">${escapeHtml(renderHeaderSubtitle(state.authInfo, turnState))}</div>
+              <div class="ai-chat-subtitle">${escapeHtml(renderPinnedContextLine(activeConversation))}</div>
+              <div class="ai-chat-subtitle ai-chat-subtitle-secondary">${escapeHtml(renderHeaderStatusLine(activeConversation, turnState))}</div>
             </div>
             <div class="ai-chat-header-actions">
+              ${
+                activeConversation
+                  ? `<button class="ai-chat-icon-btn" data-action="rebind-conversation" type="button" ${rebindDisabled ? "disabled" : ""}>Rebind to Current</button>`
+                  : ""
+              }
               <button class="ai-chat-icon-btn" data-action="toggle-config" type="button">
                 ${state.configOpen ? "Hide Settings" : "Settings"}
               </button>
               <button class="ai-chat-icon-btn" data-action="close-drawer" type="button">Close</button>
             </div>
+          </div>
+          <div class="ai-chat-notices">
+            ${
+              !authCompatibility.compatible && activeConversation
+                ? `<div class="ai-chat-blocking-banner">${escapeHtml(authCompatibility.blockingReason || "This conversation is blocked.")}</div>`
+                : ""
+            }
+            ${
+              selectionMismatchNotice
+                ? `<div class="ai-chat-context-banner">${escapeHtml(selectionMismatchNotice)}</div>`
+                : ""
+            }
           </div>
           <div class="ai-chat-config ${state.configOpen ? "open" : ""}">
             ${renderAuthForm(state.authInfo, authDraft)}
@@ -194,11 +238,11 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
             <textarea
               class="ai-chat-textarea"
               id="ai-chat-textarea"
-              placeholder="${state.authInfo?.hasApiKey ? "Ask about the selected ad account..." : "Save an API key to begin"}"
+              placeholder="${escapeHtml(getComposerPlaceholder(activeConversation, state.authInfo, sendBlockedReason))}"
               ${canSend ? "" : "disabled"}
             >${escapeHtml(composerDraft)}</textarea>
             <div class="ai-chat-composer-actions">
-              <div class="ai-chat-shortcut-hint">Shift+Enter for newline</div>
+              <div class="ai-chat-shortcut-hint">${escapeHtml(sendBlockedReason || "Shift+Enter for newline")}</div>
               <div class="ai-chat-composer-buttons">
                 ${
                   turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval")
@@ -333,6 +377,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "delete-conversation":
         deleteConversation(target.dataset.conversationId || "");
         return;
+      case "rebind-conversation":
+        rebindConversation();
+        return;
       case "save-auth":
         await saveAuth();
         return;
@@ -450,6 +497,51 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     });
   }
 
+  function rebindConversation(): void {
+    const state = getAIChatState();
+    const activeConversationId = state.activeConversationId;
+    const conversation = state.conversations.find((item) => item.id === activeConversationId);
+    if (!conversation) return;
+
+    const turnState = activeConversationId ? state.turnStateByConversation[activeConversationId] : undefined;
+    if (turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval")) {
+      options.showToast("Wait for the current AI turn to finish before rebinding this conversation.", "warning");
+      return;
+    }
+
+    const nextProfile = options.getProfileName();
+    const nextAccountId = options.getAccountId();
+    const authInfo = state.authInfo;
+    const authSummary = authInfo?.hasApiKey
+      ? `${authInfo.providerName} • ${authInfo.model}`
+      : "No AI provider configured";
+
+    options.showConfirmModal({
+      title: "Rebind Conversation",
+      body: `
+        <div class="ai-chat-confirm-body">
+          <div><strong>Pinned now:</strong> ${escapeHtml(formatConversationContext(conversation))}</div>
+          <div><strong>Rebind to:</strong> ${escapeHtml(formatPendingRebindContext(nextProfile, nextAccountId, authSummary))}</div>
+        </div>
+      `,
+      confirmLabel: "Rebind",
+      cancelLabel: "Cancel",
+      onConfirm: async () => {
+        try {
+          const nextConversation = await options.rpc.request.aiChatRebindConversation({
+            conversationId: conversation.id,
+            profileName: nextProfile,
+            accountId: nextAccountId,
+          });
+          upsertAIChatConversation(nextConversation);
+          options.showToast("Conversation rebound to current app context.", "success");
+        } catch (error) {
+          options.showToast(getErrorMessage(error), "error");
+        }
+      },
+    });
+  }
+
   async function saveAuth(): Promise<void> {
     try {
       const authInfo = await options.rpc.request.aiSaveApiKey({
@@ -460,6 +552,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       });
       setAIChatAuthInfo(authInfo);
       syncAuthDraft(authInfo);
+      await refreshConversationList();
       setAIChatConfigOpen(false);
       options.showToast("AI provider settings saved.", "success");
     } catch (error) {
@@ -488,6 +581,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         const authInfo = await options.rpc.request.aiGetAuthInfo({});
         setAIChatAuthInfo(authInfo);
         syncAuthDraft(authInfo);
+        await refreshConversationList();
         setAIChatConfigOpen(false);
         void fetchModels();
         options.showToast("Logged in with OpenAI.", "success");
@@ -600,6 +694,11 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     } finally {
       setAIChatLoadingConversation(null);
     }
+  }
+
+  async function refreshConversationList(): Promise<void> {
+    const conversations = await options.rpc.request.aiChatListConversations({});
+    setAIChatConversations(conversations);
   }
 
   async function applyEvent(event: AIChatEvent): Promise<void> {
@@ -749,13 +848,87 @@ function renderConversationListItem(conversation: AIConversation, isActive: bool
   `;
 }
 
-function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: string } | undefined): string {
-  if (!authInfo?.hasApiKey) return "Provider setup required";
-  if (turnState?.status === "streaming") return `${authInfo.model} streaming`;
+function renderSelectionLine(label: string, value: string | null): string {
+  return `${label}: ${value || `No ${label.toLowerCase()}`}`;
+}
+
+function renderPinnedContextLine(conversation: AIConversation | null): string {
+  if (!conversation) return "No pinned conversation selected";
+  return `Pinned: ${conversation.profileName || "No profile"} • ${conversation.accountId || "No account"}`;
+}
+
+function renderHeaderStatusLine(
+  conversation: AIConversation | null,
+  turnState: { status: string } | undefined
+): string {
+  if (!conversation) return "Send a message to start a pinned conversation";
+  if (turnState?.status === "streaming") return `Running with ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
   if (turnState?.status === "awaiting-approval") return "Waiting for approval";
-  if (turnState?.status === "failed") return "Last turn failed";
-  if (turnState?.status === "cancelled") return "Turn cancelled";
-  return `${authInfo.providerName} • ${authInfo.model}`;
+  if (turnState?.status === "failed") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • last turn failed`;
+  if (turnState?.status === "cancelled") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • turn cancelled`;
+  return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
+}
+
+function getSelectionMismatchNotice(
+  conversation: AIConversation,
+  currentProfile: string | null,
+  currentAccountId: string | null
+): string | null {
+  const profileChanged = (conversation.profileName || "") !== (currentProfile || "");
+  const accountChanged = (conversation.accountId || "") !== (currentAccountId || "");
+  if (!profileChanged && !accountChanged) return null;
+
+  return `This conversation stays pinned to ${conversation.profileName || "No profile"} / ${conversation.accountId || "No account"} while the app is on ${currentProfile || "No profile"} / ${currentAccountId || "No account"}.`;
+}
+
+function getSendBlockedReason(params: {
+  activeConversation: AIConversation | null;
+  authInfo: AIAuthInfo | null;
+  authCompatibility: { compatible: boolean; blockingReason: string | null };
+  turnState: { status: string } | undefined;
+}): string | null {
+  if (params.turnState && params.turnState.status !== "failed" && params.turnState.status !== "cancelled") {
+    return params.turnState.status === "awaiting-approval"
+      ? "Approve, deny, or cancel the current turn before sending again."
+      : "Wait for the current AI turn to finish before sending again.";
+  }
+
+  if (params.activeConversation) {
+    return params.authCompatibility.compatible ? null : params.authCompatibility.blockingReason;
+  }
+
+  if (!params.authInfo?.hasApiKey) {
+    return "Save AI provider settings before starting a conversation.";
+  }
+
+  return null;
+}
+
+function getComposerPlaceholder(
+  activeConversation: AIConversation | null,
+  authInfo: AIAuthInfo | null,
+  sendBlockedReason: string | null
+): string {
+  if (sendBlockedReason) return sendBlockedReason;
+  if (activeConversation) {
+    return `Ask about ${activeConversation.accountId || "the pinned account"}...`;
+  }
+  if (authInfo?.hasApiKey) {
+    return "Ask about the current app selection...";
+  }
+  return "Save AI provider settings to begin";
+}
+
+function formatConversationContext(conversation: AIConversation): string {
+  return `${conversation.profileName || "No profile"} / ${conversation.accountId || "No account"} / ${conversation.providerName || "Unknown provider"} / ${conversation.model || "No model"}`;
+}
+
+function formatPendingRebindContext(
+  profileName: string | null,
+  accountId: string | null,
+  authSummary: string
+): string {
+  return `${profileName || "No profile"} / ${accountId || "No account"} / ${authSummary}`;
 }
 
 function renderModelSelector(currentModel: string, isOAuth: boolean): string {

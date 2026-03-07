@@ -640,6 +640,10 @@ body {
   font-size: 12px;
 }
 
+.ai-chat-subtitle-secondary {
+  color: var(--text-muted);
+}
+
 .ai-chat-header-actions {
   display: flex;
   gap: 8px;
@@ -653,6 +657,50 @@ body {
   padding: 5px 10px;
   font-size: 11px;
   cursor: pointer;
+}
+
+.ai-chat-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ai-chat-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 18px 12px;
+}
+
+.ai-chat-notices:empty {
+  display: none;
+}
+
+.ai-chat-context-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ai-chat-context-banner,
+.ai-chat-blocking-banner {
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-chat-context-banner {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+}
+
+.ai-chat-blocking-banner {
+  border: 1px solid var(--warning);
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .ai-chat-config {
@@ -944,6 +992,13 @@ body {
 .ai-chat-textarea:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.ai-chat-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.5;
 }
 
 @media (max-width: 1180px) {

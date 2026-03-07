@@ -1,6 +1,6 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenAI } from "@ai-sdk/openai";
-import type { AIAuthInfo, AIConversation, AISaveApiKeyParams } from "../shared/types";
+import { normalizeAIBaseUrl, type AIAuthInfo, type AIConversation, type AISaveApiKeyParams } from "../shared/types";
 import {
   clearAIAuthInfo,
   getStoredAIAuthInfo,
@@ -93,12 +93,6 @@ export async function fetchAvailableModels(authType: "api_key" | "oauth"): Promi
 
 // ── Auth info ────────────────────────────────────────────
 
-function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim();
-  if (!trimmed) return DEFAULT_BASE_URL;
-  return trimmed.endsWith("/") ? trimmed.slice(0, -1) : trimmed;
-}
-
 function normalizeProviderName(providerName: string): string {
   const slug = providerName
     .trim()
@@ -126,7 +120,7 @@ export function getAIAuthInfo(): AIAuthInfo {
     return {
       ...stored,
       providerName: stored.providerName || "ChatGPT (Codex)",
-      baseUrl: normalizeBaseUrl(stored.baseUrl),
+      baseUrl: normalizeAIBaseUrl(stored.baseUrl),
       model: stored.model || DEFAULT_CODEX_MODEL,
       hasApiKey: true,
       oauthAccountId: tokens?.accountId ?? undefined,
@@ -137,7 +131,7 @@ export function getAIAuthInfo(): AIAuthInfo {
   return {
     ...stored,
     providerName: stored.providerName || DEFAULT_PROVIDER_NAME,
-    baseUrl: normalizeBaseUrl(stored.baseUrl),
+    baseUrl: normalizeAIBaseUrl(stored.baseUrl),
     model: stored.model || "",
   };
 }
@@ -145,7 +139,7 @@ export function getAIAuthInfo(): AIAuthInfo {
 export function saveAIApiKey(params: AISaveApiKeyParams): AIAuthInfo {
   return saveAIAuthInfo({
     providerName: params.providerName?.trim() || DEFAULT_PROVIDER_NAME,
-    baseUrl: normalizeBaseUrl(params.baseUrl),
+    baseUrl: normalizeAIBaseUrl(params.baseUrl),
     model: params.model.trim(),
     apiKey: params.apiKey.trim(),
   });
@@ -165,10 +159,12 @@ export function clearAIAuth(): void {
 
 // ── Model resolution ─────────────────────────────────────
 
-export function resolveAIModel(conversation?: Pick<AIConversation, "providerBaseUrl" | "model">) {
+export function resolveAIModel(conversation?: Pick<AIConversation, "providerBaseUrl" | "model" | "authType">) {
   const authInfo = getAIAuthInfo();
 
-  if (authInfo.authType === "oauth") {
+  const effectiveAuthType = conversation?.authType ?? authInfo.authType;
+
+  if (effectiveAuthType === "oauth") {
     return resolveCodexModel(authInfo, conversation);
   }
 
@@ -177,7 +173,7 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
     throw new Error("Save an API key in the AI drawer before sending messages.");
   }
 
-  const baseUrl = normalizeBaseUrl(conversation?.providerBaseUrl || authInfo.baseUrl);
+  const baseUrl = normalizeAIBaseUrl(conversation?.providerBaseUrl || authInfo.baseUrl);
   const modelId = conversation?.model || authInfo.model;
   if (!modelId) {
     throw new Error("Select a model in Settings before sending messages.");
@@ -202,7 +198,7 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
 
 function resolveCodexModel(
   authInfo: AIAuthInfo,
-  conversation?: Pick<AIConversation, "providerBaseUrl" | "model">
+  conversation?: Pick<AIConversation, "providerBaseUrl" | "model" | "authType">
 ) {
   const tokens = getStoredOAuthTokens();
   if (!tokens?.accessToken) {

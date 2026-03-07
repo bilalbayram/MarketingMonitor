@@ -29,13 +29,13 @@ const idSchema = z.string().trim().min(1);
 
 // ── Helpers ──────────────────────────────────────────────
 
-function resolveProfileName(profileName: string | null): string | null {
+export function resolveAIProfileName(profileName: string | null): string | null {
   if (profileName?.trim()) return profileName.trim();
   const fallback = getSettings().default_profile?.trim();
   return fallback || null;
 }
 
-function resolveAccountId(explicitAccountId: string | undefined, contextAccountId: string | null): string | null {
+export function resolveAIAccountId(explicitAccountId: string | undefined, contextAccountId: string | null): string | null {
   return explicitAccountId?.trim() || contextAccountId?.trim() || null;
 }
 
@@ -56,7 +56,7 @@ function buildRequest(params: {
   flags?: Record<string, string | boolean | number>;
   profileName?: string | null;
 }): CommandRequest {
-  const profileName = resolveProfileName(params.profileName ?? null);
+  const profileName = resolveAIProfileName(params.profileName ?? null);
   return {
     commandPath: params.commandPath,
     args: params.args,
@@ -168,7 +168,7 @@ export function summarizeAIToolArgs(
   context: AIToolExecutionContext
 ): string {
   const input = args as Record<string, unknown>;
-  const accountId = resolveAccountId(input?.accountId as string | undefined, context.accountId);
+  const accountId = resolveAIAccountId(input?.accountId as string | undefined, context.accountId);
   const acctLabel = accountId || "(current account)";
 
   switch (toolName) {
@@ -228,7 +228,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         fields: optionalString,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "list_campaigns");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "list_campaigns");
         const result = await runToolRequest("list_campaigns", "read", buildRequest({
           commandPath: ["campaign", "list"],
           profileName: context.profileName,
@@ -256,7 +256,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         fields: optionalString,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "list_adsets");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "list_adsets");
         const result = await runToolRequest("list_adsets", "read", buildRequest({
           commandPath: ["adset", "list"],
           profileName: context.profileName,
@@ -283,7 +283,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         fields: optionalString,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "list_ads");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "list_ads");
         const result = await runToolRequest("list_ads", "read", buildRequest({
           commandPath: ["ad", "list"],
           profileName: context.profileName,
@@ -311,7 +311,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         limit: limitSchema,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "get_insights");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "get_insights");
         const result = await runToolRequest("get_insights", "read", buildRequest({
           commandPath: ["insights", "run"],
           profileName: context.profileName,
@@ -337,7 +337,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         fields: optionalString,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "list_audiences");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "list_audiences");
         const result = await runToolRequest("list_audiences", "read", buildRequest({
           commandPath: ["audience", "list"],
           profileName: context.profileName,
@@ -360,7 +360,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         fields: optionalString,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "list_creatives");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "list_creatives");
         const result = await runToolRequest("list_creatives", "read", buildRequest({
           commandPath: ["api", "get"],
           profileName: context.profileName,
@@ -475,7 +475,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         confirmBudgetChange: z.boolean().optional(),
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "create_campaign");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "create_campaign");
         const result = await runToolRequest("create_campaign", "mutation", buildRequest({
           commandPath: ["campaign", "create"],
           profileName: context.profileName,
@@ -523,7 +523,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         json: jsonRecordSchema,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "create_ad");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "create_ad");
         const result = await runToolRequest("create_ad", "mutation", buildRequest({
           commandPath: ["ad", "create"],
           profileName: context.profileName,
@@ -545,7 +545,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         json: jsonRecordSchema,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "create_adset");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "create_adset");
         const result = await runToolRequest("create_adset", "mutation", buildRequest({
           commandPath: ["adset", "create"],
           profileName: context.profileName,
@@ -642,7 +642,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         json: jsonRecordSchema,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "create_audience");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "create_audience");
         const result = await runToolRequest("create_audience", "mutation", buildRequest({
           commandPath: ["audience", "create"],
           profileName: context.profileName,
@@ -694,7 +694,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         json: jsonRecordSchema,
       }),
       execute: async (input) => {
-        const accountId = requireAccountId(resolveAccountId(input.accountId, context.accountId), "create_creative");
+        const accountId = requireAccountId(resolveAIAccountId(input.accountId, context.accountId), "create_creative");
         const result = await runToolRequest("create_creative", "mutation", buildRequest({
           commandPath: ["creative", "create"],
           profileName: context.profileName,

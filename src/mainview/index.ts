@@ -5,6 +5,7 @@ import type {
   AIChatDeleteConversationParams,
   AIChatEvent,
   AIChatGetConversationParams,
+  AIChatRebindConversationParams,
   AIChatRenameConversationParams,
   AIChatRespondToApprovalParams,
   AIChatSendMessageParams,
@@ -89,6 +90,7 @@ type MarketingMonitorRPC = {
       aiChatCreateConversation: { params: AIChatCreateConversationParams; response: AIConversation };
       aiChatRenameConversation: { params: AIChatRenameConversationParams; response: AIConversation | null };
       aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRebindConversation: { params: AIChatRebindConversationParams; response: AIConversation };
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };

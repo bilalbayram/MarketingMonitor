@@ -1,6 +1,6 @@
 import type { AIChatMessage, AIConversation } from "../shared/types";
 import type { AIToolExecutionContext } from "./ai-tools";
-import { runToolRequest } from "./ai-tools";
+import { resolveAIProfileName, runToolRequest } from "./ai-tools";
 
 const MAX_TOOL_PAYLOAD_CHARS = 8000;
 
@@ -58,6 +58,8 @@ export function buildSystemPrompt(params: {
     `Conversation title: ${params.conversation.title}`,
     `Profile: ${params.profileName || "(none selected)"}`,
     `Ad account: ${params.accountId || "(none selected)"}`,
+    `Provider: ${params.conversation.providerName || "(unknown provider)"}`,
+    `Model: ${params.conversation.model || "(no model selected)"}`,
   ];
 
   if (params.accountSnapshot) {
@@ -93,6 +95,7 @@ export async function buildAccountSnapshot(
   context: AIToolExecutionContext
 ): Promise<{ snapshot: AccountSnapshot; text: string } | null> {
   if (!context.accountId) return null;
+  const profileName = resolveAIProfileName(context.profileName);
 
   try {
     const [campaignResult, insightsResult] = await Promise.all([
@@ -106,7 +109,7 @@ export async function buildAccountSnapshot(
         },
         globalFlags: {
           output: "json",
-          ...(context.profileName ? { profile: context.profileName } : {}),
+          ...(profileName ? { profile: profileName } : {}),
         },
       }),
       runToolRequest("get_insights", "read", {
@@ -119,7 +122,7 @@ export async function buildAccountSnapshot(
         },
         globalFlags: {
           output: "json",
-          ...(context.profileName ? { profile: context.profileName } : {}),
+          ...(profileName ? { profile: profileName } : {}),
         },
       }),
     ]);

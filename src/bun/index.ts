@@ -13,10 +13,12 @@ import type {
   AIChatDeleteConversationParams,
   AIChatEvent,
   AIChatGetConversationParams,
+  AIChatRebindConversationParams,
   AIChatRenameConversationParams,
   AIChatRespondToApprovalParams,
   AIChatSendMessageParams,
   AIChatSendMessageResult,
+  AIConversation,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -51,6 +53,7 @@ import {
   deleteAIChatConversation,
   getAIChatConversation,
   getAIChatConversations,
+  rebindAIChatConversation,
   renameAIChatConversation,
   respondToAIApproval,
   sendAIChatMessage,
@@ -217,6 +220,7 @@ type MarketingMonitorRPC = {
       aiChatCreateConversation: { params: AIChatCreateConversationParams; response: ReturnType<typeof createEmptyAIConversation> };
       aiChatRenameConversation: { params: AIChatRenameConversationParams; response: ReturnType<typeof renameAIChatConversation> };
       aiChatDeleteConversation: { params: AIChatDeleteConversationParams; response: { success: boolean } };
+      aiChatRebindConversation: { params: AIChatRebindConversationParams; response: AIConversation };
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
@@ -372,6 +376,8 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       aiChatDeleteConversation: ({ conversationId }) => ({
         success: deleteAIChatConversation(conversationId),
       }),
+
+      aiChatRebindConversation: (params) => rebindAIChatConversation(params)!,
 
       aiChatRespondToApproval: (params) => respondToAIApproval(params),
 
