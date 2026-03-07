@@ -13,8 +13,11 @@
           <div class="sidebar-brand">
             <img class="brand-icon" src="orb.png" alt="orb" width="20" height="20">
             <span class="brand-text">Marketing Monitor</span>
+            <button class="sidebar-collapse-btn" id="sidebar-collapse-toggle" type="button" title="Collapse sidebar">
+              <span class="nav-icon" id="collapse-icon"></span>
+            </button>
           </div>
-          <div class="sidebar-context">
+          <div class="sidebar-context" id="sidebar-context">
             <div class="sidebar-context-section">
               <div class="sidebar-section-label">Mode</div>
               <div class="mode-switch" id="mode-switch">
@@ -23,23 +26,23 @@
               </div>
             </div>
             <div class="sidebar-context-section" id="sidebar-profile">
-              <label class="sidebar-section-label" for="profile-selector">Profile</label>
-              <select class="form-select sidebar-select" id="profile-selector"></select>
+              <label class="sidebar-section-label">Profile</label>
+              <div id="profile-selector"></div>
             </div>
             <div class="sidebar-context-section" id="sidebar-account" style="display:none;">
-              <label class="sidebar-section-label" for="account-selector">Ad Account</label>
-              <select class="form-select sidebar-select" id="account-selector"></select>
+              <label class="sidebar-section-label">Ad Account</label>
+              <div id="account-selector"></div>
             </div>
           </div>
         </div>
         <nav class="sidebar-nav" id="sidebar-nav"></nav>
         <div class="sidebar-footer">
           <button class="sidebar-footer-btn" id="btn-settings" title="Settings">
-            <span class="nav-icon">&#9881;</span> Settings
+            <span class="nav-icon" id="settings-icon"></span> <span class="sidebar-label">Settings</span>
           </button>
           <div class="sidebar-status" id="cli-status">
             <span class="status-dot"></span>
-            <span class="status-text">Checking CLI...</span>
+            <span class="status-text sidebar-label">Checking CLI...</span>
           </div>
         </div>
       </aside>
@@ -50,9 +53,9 @@
             <span class="breadcrumb-home">Home</span>
           </div>
           <div class="header-actions">
-            <button class="header-btn" id="btn-ai-chat" title="AI Assistant">AI</button>
-            <button class="header-btn" id="btn-history" title="History">History</button>
-            <button class="header-btn" id="btn-save-query" title="Save Query">Save</button>
+            <button class="header-icon-btn" id="btn-ai-chat" title="AI Assistant"></button>
+            <button class="header-icon-btn" id="btn-history" title="History"></button>
+            <button class="header-icon-btn" id="btn-save-query" title="Save Query"></button>
           </div>
         </div>
 

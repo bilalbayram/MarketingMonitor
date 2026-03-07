@@ -1,0 +1,41 @@
+/* ── JSON Viewer ──────────────────────────────────────── */
+
+.json-viewer {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  overflow: auto;
+  max-height: 500px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.json-key { color: var(--accent); }
+.json-string { color: var(--success); }
+.json-number { color: var(--warning); }
+.json-boolean { color: #c084fc; }
+.json-null { color: var(--text-muted); }
+.json-bracket { color: var(--text-muted); }
+
+.json-collapsible {
+  cursor: pointer;
+  user-select: none;
+}
+
+.json-collapsible::before {
+  content: "▼ ";
+  font-size: 10px;
+  color: var(--text-muted);
+  transition: transform var(--transition);
+  display: inline-block;
+}
+
+.json-collapsible.collapsed::before {
+  transform: rotate(-90deg);
+}
+
+.json-collapsible.collapsed + .json-content {
+  display: none;
+}
