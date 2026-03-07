@@ -24,6 +24,17 @@ import {
   upsertAIChatConversation,
   removeAIChatConversation,
 } from "../state/ai-chat-state";
+import type { AIChatState } from "../state/ai-chat-state";
+import {
+  iconSettings,
+  iconClose,
+  iconPlus,
+  iconEdit,
+  iconDelete,
+  iconSend,
+} from "../lib/icons";
+import { Dropdown } from "../components/dropdown";
+import type { DropdownOption } from "../components/dropdown";
 
 type ToastTone = "success" | "error" | "warning" | "info";
 
@@ -38,7 +49,12 @@ type AIChatRPC = {
     }) => Promise<AIAuthInfo>;
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
     aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
-    aiListModels: (params: { authType: "api_key" | "oauth" }) => Promise<Array<{ id: string; name: string; provider: string }>>;
+    aiListModels: (params: {
+      authType: "api_key" | "oauth";
+      providerName?: string;
+      baseUrl?: string;
+      apiKey?: string;
+    }) => Promise<Array<{ id: string; name: string; provider: string }>>;
     aiSaveOAuthModel: (params: { model: string }) => Promise<AIAuthInfo>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
@@ -121,19 +137,54 @@ const EMPTY_AUTH_DRAFT: AuthDraft = {
   apiKey: "",
 };
 
+const SUGGESTION_CHIPS = [
+  "Show active campaigns",
+  "What's my spend this week?",
+  "List top-performing ads",
+];
+
 type ModelOption = { id: string; name: string; provider: string };
 let cachedModelOptions: ModelOption[] = [];
+let modelOptionsStatus: "idle" | "loading" | "loaded" | "failed" = "idle";
+
+/** Cached DOM references — populated once in mount() */
+type DOMRefs = {
+  shell: HTMLDivElement;
+  titleEl: HTMLElement;
+  subtitleEl: HTMLElement;
+  settingsBtn: HTMLButtonElement;
+  closeBtn: HTMLButtonElement;
+  conversationSelectAnchor: HTMLDivElement;
+  newBtn: HTMLButtonElement;
+  renameBtn: HTMLButtonElement;
+  deleteBtn: HTMLButtonElement;
+  configPanel: HTMLDivElement;
+  configContent: HTMLDivElement;
+  messagesEl: HTMLDivElement;
+  textareaEl: HTMLTextAreaElement;
+  hintEl: HTMLElement;
+  buttonsEl: HTMLDivElement;
+};
 
 export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHandle {
-  const drawer = document.getElementById("ai-chat-drawer");
+  const drawer = document.getElementById("ai-chat-drawer")!;
   if (!drawer) {
     throw new Error("AI chat drawer container is missing.");
   }
 
   let didBoot = false;
+  let didMount = false;
   let authDraft: AuthDraft = { ...EMPTY_AUTH_DRAFT };
   let composerDraft = "";
-  let lastScrollConversationId: string | null = null;
+  let prevState: AIChatState | null = null;
+  let refs: DOMRefs | null = null;
+  let conversationDropdown: Dropdown | null = null;
+  let modelDropdown: Dropdown | null = null;
+  let modelFetchTimer: number | null = null;
+  let latestModelFetchRequestId = 0;
+  /** Track rendered message IDs to know what to append vs update */
+  let renderedMessageIds = new Set<string>();
+  let shouldAutoScroll = true;
 
   const syncAuthDraft = (authInfo: AIAuthInfo | null) => {
     authDraft = authInfo
@@ -146,138 +197,422 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       : { ...EMPTY_AUTH_DRAFT };
   };
 
-  const render = () => {
-    const state = getAIChatState();
-    const activeConversationId = state.activeConversationId;
-    const activeConversation =
-      state.conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
-    const messages = activeConversationId ? state.messagesByConversation[activeConversationId] ?? [] : [];
-    const turnState = activeConversationId ? state.turnStateByConversation[activeConversationId] : undefined;
-    const authCompatibility = activeConversation
-      ? getAIConversationAuthCompatibility(activeConversation, state.authInfo)
-      : {
-          compatible: Boolean(state.authInfo?.hasApiKey),
-          blockingReason: state.authInfo?.hasApiKey ? null : "Save AI provider settings before starting a conversation.",
-        };
-    const selectionMismatchNotice = activeConversation
-      ? getSelectionMismatchNotice(activeConversation, options.getProfileName(), options.getAccountId())
-      : null;
-    const sendBlockedReason = getSendBlockedReason({
-      activeConversation,
-      authInfo: state.authInfo,
-      authCompatibility,
-      turnState,
-    });
-    const canSend = !sendBlockedReason;
-    const rebindDisabled =
-      !activeConversation ||
-      !state.authInfo?.hasApiKey ||
-      Boolean(turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval"));
+  // ── Mount: build DOM once ──────────────────────────────
 
-    drawer.classList.toggle("open", state.isOpen);
+  function mount(): void {
+    if (didMount) return;
+    didMount = true;
+
     drawer.innerHTML = `
       <div class="ai-chat-shell">
-        <div class="ai-chat-rail">
-          <div class="ai-chat-rail-header">
-            <div class="ai-chat-kicker">AI Assistant</div>
-            <button class="ai-chat-new-btn" data-action="new-conversation" type="button">New</button>
+        <div class="ai-chat-header">
+          <div class="ai-chat-header-left">
+            <div class="ai-chat-title" data-ref="title">Assistant</div>
+            <div class="ai-chat-subtitle" data-ref="subtitle"></div>
           </div>
-          <div class="ai-chat-rail-context">
-            <div class="ai-chat-context-label">Current Selection</div>
-            <span>${escapeHtml(renderSelectionLine("Profile", options.getProfileName()))}</span>
-            <span>${escapeHtml(renderSelectionLine("Account", options.getAccountId()))}</span>
-          </div>
-          <div class="ai-chat-conversation-list">
-            ${
-              state.conversations.length === 0
-                ? `<div class="ai-chat-empty-rail">No conversations yet</div>`
-                : state.conversations
-                    .map((conversation) => renderConversationListItem(conversation, conversation.id === activeConversationId))
-                    .join("")
-            }
+          <div class="ai-chat-header-actions">
+            <button class="ai-chat-icon-btn" data-action="toggle-config" type="button" title="Settings" data-ref="settings-btn">${iconSettings(14)}</button>
+            <button class="ai-chat-icon-btn" data-action="close-drawer" type="button" title="Close" data-ref="close-btn">${iconClose(14)}</button>
           </div>
         </div>
-        <div class="ai-chat-main">
-          <div class="ai-chat-header">
-            <div>
-              <div class="ai-chat-title">${escapeHtml(activeConversation?.title || "Assistant")}</div>
-              <div class="ai-chat-subtitle">${escapeHtml(renderPinnedContextLine(activeConversation))}</div>
-              <div class="ai-chat-subtitle ai-chat-subtitle-secondary">${escapeHtml(renderHeaderStatusLine(activeConversation, turnState))}</div>
-            </div>
-            <div class="ai-chat-header-actions">
-              ${
-                activeConversation
-                  ? `<button class="ai-chat-icon-btn" data-action="rebind-conversation" type="button" ${rebindDisabled ? "disabled" : ""}>Rebind to Current</button>`
-                  : ""
-              }
-              <button class="ai-chat-icon-btn" data-action="toggle-config" type="button">
-                ${state.configOpen ? "Hide Settings" : "Settings"}
-              </button>
-              <button class="ai-chat-icon-btn" data-action="close-drawer" type="button">Close</button>
-            </div>
+        <div class="ai-chat-conversation-bar">
+          <div data-ref="conversation-select-anchor" style="flex:1;min-width:0"></div>
+          <div class="ai-chat-conversation-actions">
+            <button class="ai-chat-icon-btn" data-action="new-conversation" type="button" title="New conversation" data-ref="new-btn">${iconPlus(13)}</button>
+            <button class="ai-chat-icon-btn" data-action="rename-conversation" type="button" title="Rename" data-ref="rename-btn">${iconEdit(13)}</button>
+            <button class="ai-chat-icon-btn" data-action="delete-conversation" type="button" title="Delete" data-ref="delete-btn">${iconDelete(13)}</button>
           </div>
-          <div class="ai-chat-notices">
-            ${
-              !authCompatibility.compatible && activeConversation
-                ? `<div class="ai-chat-blocking-banner">${escapeHtml(authCompatibility.blockingReason || "This conversation is blocked.")}</div>`
-                : ""
-            }
-            ${
-              selectionMismatchNotice
-                ? `<div class="ai-chat-context-banner">${escapeHtml(selectionMismatchNotice)}</div>`
-                : ""
-            }
-          </div>
-          <div class="ai-chat-config ${state.configOpen ? "open" : ""}">
-            ${renderAuthForm(state.authInfo, authDraft)}
-          </div>
-          <div class="ai-chat-messages" data-role="messages">
-            ${renderMessageViewport(activeConversationId, messages, state.loadingConversationId, turnState)}
-          </div>
-          <div class="ai-chat-composer">
-            <textarea
-              class="ai-chat-textarea"
-              id="ai-chat-textarea"
-              placeholder="${escapeHtml(getComposerPlaceholder(activeConversation, state.authInfo, sendBlockedReason))}"
-              ${canSend ? "" : "disabled"}
-            >${escapeHtml(composerDraft)}</textarea>
-            <div class="ai-chat-composer-actions">
-              <div class="ai-chat-shortcut-hint">${escapeHtml(sendBlockedReason || "Shift+Enter for newline")}</div>
-              <div class="ai-chat-composer-buttons">
-                ${
-                  turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval")
-                    ? `<button class="header-btn" data-action="cancel-turn" type="button">Cancel</button>`
-                    : ""
-                }
-                <button class="header-btn ai-chat-send-btn" data-action="send-message" type="button" ${
-                  canSend ? "" : "disabled"
-                }>Send</button>
-              </div>
-            </div>
+        </div>
+        <div class="ai-chat-config" data-ref="config-panel">
+          <div data-ref="config-content"></div>
+        </div>
+        <div class="ai-chat-messages" data-ref="messages"></div>
+        <div class="ai-chat-composer">
+          <textarea
+            class="ai-chat-textarea"
+            id="ai-chat-textarea"
+            data-ref="textarea"
+            placeholder="Ask about the selected ad account..."
+          ></textarea>
+          <div class="ai-chat-composer-actions">
+            <div class="ai-chat-shortcut-hint" data-ref="hint">Shift+Enter for newline</div>
+            <div class="ai-chat-composer-buttons" data-ref="buttons"></div>
           </div>
         </div>
       </div>
     `;
 
-    const viewport = drawer.querySelector('[data-role="messages"]');
-    if (viewport && (lastScrollConversationId !== activeConversationId || turnState?.status === "streaming")) {
-      viewport.scrollTop = viewport.scrollHeight;
-      lastScrollConversationId = activeConversationId;
+    refs = {
+      shell: drawer.querySelector('.ai-chat-shell')!,
+      titleEl: drawer.querySelector('[data-ref="title"]')!,
+      subtitleEl: drawer.querySelector('[data-ref="subtitle"]')!,
+      settingsBtn: drawer.querySelector('[data-ref="settings-btn"]')!,
+      closeBtn: drawer.querySelector('[data-ref="close-btn"]')!,
+      conversationSelectAnchor: drawer.querySelector('[data-ref="conversation-select-anchor"]')!,
+      newBtn: drawer.querySelector('[data-ref="new-btn"]')!,
+      renameBtn: drawer.querySelector('[data-ref="rename-btn"]')!,
+      deleteBtn: drawer.querySelector('[data-ref="delete-btn"]')!,
+      configPanel: drawer.querySelector('[data-ref="config-panel"]')!,
+      configContent: drawer.querySelector('[data-ref="config-content"]')!,
+      messagesEl: drawer.querySelector('[data-ref="messages"]')!,
+      textareaEl: drawer.querySelector('[data-ref="textarea"]')!,
+      hintEl: drawer.querySelector('[data-ref="hint"]')!,
+      buttonsEl: drawer.querySelector('[data-ref="buttons"]')!,
+    };
+
+    // Wire conversation dropdown (same Dropdown component as sidebar)
+    conversationDropdown = new Dropdown(refs.conversationSelectAnchor, {
+      placeholder: "No conversations",
+      searchable: false,
+      onSelect: (value) => {
+        if (value) void selectConversation(value);
+      },
+    });
+
+    // Wire textarea input
+    refs.textareaEl.addEventListener("input", () => {
+      composerDraft = refs!.textareaEl.value;
+    });
+
+    // Wire textarea Enter
+    refs.textareaEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        void sendMessage();
+      }
+    });
+
+    // Track scroll position to decide auto-scroll behavior
+    refs.messagesEl.addEventListener("scroll", () => {
+      const el = refs!.messagesEl;
+      shouldAutoScroll = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    });
+  }
+
+  // ── Reconcile: patch only changed DOM ──────────────────
+
+  function reconcile(): void {
+    const state = getAIChatState();
+    if (!refs) return;
+
+    const prev = prevState;
+    prevState = state;
+
+    // Drawer open/close — toggle class + adjust toast offset
+    if (!prev || prev.isOpen !== state.isOpen) {
+      drawer.classList.toggle("open", state.isOpen);
+      document.documentElement.style.setProperty(
+        "--toast-right-offset",
+        state.isOpen ? "calc(min(460px, 42vw) + 16px)" : "16px"
+      );
     }
-  };
 
-  const unsubscribe = subscribeAIChatState(render);
-  void unsubscribe;
+    const activeConversationId = state.activeConversationId;
+    const activeConversation =
+      state.conversations.find((c) => c.id === activeConversationId) ?? null;
+    const messages = activeConversationId ? state.messagesByConversation[activeConversationId] ?? [] : [];
+    const turnState = activeConversationId ? state.turnStateByConversation[activeConversationId] : undefined;
+    const canSend = Boolean(state.authInfo?.hasApiKey) && (!turnState || turnState.status === "failed" || turnState.status === "cancelled");
 
-  options.rpc.addMessageListener("aiChatEvent", (event) => {
-    void applyEvent(event);
-  });
+    // Title
+    const nextTitle = activeConversation?.title || "Assistant";
+    if (!prev || refs.titleEl.textContent !== nextTitle) {
+      refs.titleEl.textContent = nextTitle;
+    }
+
+    // Subtitle
+    const nextSubtitle = renderHeaderStatusLine(activeConversation, turnState);
+    if (!prev || refs.subtitleEl.textContent !== nextSubtitle) {
+      refs.subtitleEl.textContent = nextSubtitle;
+    }
+
+    // Conversation dropdown — rebuild options when conversations change
+    if (!prev || prev.conversations !== state.conversations || prev.activeConversationId !== state.activeConversationId) {
+      reconcileConversationSelect(state.conversations, activeConversationId);
+    }
+
+    // Rename/delete button visibility
+    const hasActive = Boolean(activeConversationId);
+    refs.renameBtn.style.display = hasActive ? "" : "none";
+    refs.deleteBtn.style.display = hasActive ? "" : "none";
+
+    // Config panel
+    if (!prev || prev.configOpen !== state.configOpen) {
+      refs.configPanel.classList.toggle("open", state.configOpen);
+    }
+    if (!prev || prev.configOpen !== state.configOpen || prev.authInfo !== state.authInfo) {
+      if (state.configOpen) {
+        refs.configContent.innerHTML = renderAuthForm(state.authInfo, authDraft);
+        mountModelDropdown();
+      }
+    }
+
+    // Textarea placeholder and disabled state
+    const nextPlaceholder = state.authInfo?.hasApiKey
+      ? "Ask about the selected ad account..."
+      : "Save an API key to begin";
+    if (refs.textareaEl.placeholder !== nextPlaceholder) {
+      refs.textareaEl.placeholder = nextPlaceholder;
+    }
+    refs.textareaEl.disabled = !canSend;
+
+    // Composer buttons
+    const prevTurnState = prev && prev.activeConversationId
+      ? prev.turnStateByConversation[prev.activeConversationId]
+      : undefined;
+    if (!prev || turnState !== prevTurnState || canSend !== (Boolean(prev?.authInfo?.hasApiKey) && (!prevTurnState || prevTurnState.status === "failed" || prevTurnState.status === "cancelled"))) {
+      reconcileComposerButtons(turnState, canSend);
+    }
+
+    // Messages viewport
+    reconcileMessages(state, prev, activeConversationId, messages, turnState);
+  }
+
+  function reconcileConversationSelect(conversations: AIConversation[], activeId: string | null): void {
+    if (!conversationDropdown) return;
+
+    conversationDropdown.setOptions(
+      conversations.map((c) => ({
+        value: c.id,
+        label: c.title,
+        sublabel: formatRelativeTime(c.updatedAt),
+      }))
+    );
+    conversationDropdown.setValue(activeId);
+  }
+
+  function reconcileComposerButtons(turnState: { status: string } | undefined, canSend: boolean): void {
+    if (!refs) return;
+    const isActive = turnState && (turnState.status === "streaming" || turnState.status === "awaiting-approval");
+
+    let html = "";
+    if (isActive) {
+      html += `<button class="header-btn" data-action="cancel-turn" type="button">Cancel</button>`;
+    }
+    html += `<button class="header-btn ai-chat-send-btn" data-action="send-message" type="button" ${canSend ? "" : "disabled"}>${iconSend(14)} Send</button>`;
+    refs.buttonsEl.innerHTML = html;
+  }
+
+  function reconcileMessages(
+    state: AIChatState,
+    prev: AIChatState | null,
+    activeConversationId: string | null,
+    messages: AIChatMessage[],
+    turnState: { status: string; errorMessage?: string } | undefined
+  ): void {
+    if (!refs) return;
+    const el = refs.messagesEl;
+
+    // Switched conversation or no conversation — full viewport swap
+    if (!prev || prev.activeConversationId !== state.activeConversationId || prev.loadingConversationId !== state.loadingConversationId) {
+      renderedMessageIds.clear();
+      shouldAutoScroll = true;
+
+      if (!activeConversationId) {
+        el.innerHTML = renderEmptyNoConversation();
+        return;
+      }
+      if (state.loadingConversationId === activeConversationId) {
+        el.innerHTML = `<div class="ai-chat-empty-state"><div class="ai-chat-empty-copy">Loading conversation...</div></div>`;
+        return;
+      }
+      if (messages.length === 0) {
+        el.innerHTML = renderEmptyConversation();
+        return;
+      }
+
+      // Render all messages fresh
+      el.innerHTML = "";
+      for (const msg of messages) {
+        appendMessageElement(el, msg);
+        renderedMessageIds.add(msg.id);
+      }
+      appendErrorBanner(el, turnState);
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+
+    // Same conversation — incremental update
+    const prevMessages = prev.activeConversationId
+      ? prev.messagesByConversation[prev.activeConversationId] ?? []
+      : [];
+
+    // Clear empty state if first message arrived
+    if (prevMessages.length === 0 && messages.length > 0) {
+      el.innerHTML = "";
+      renderedMessageIds.clear();
+    }
+
+    // Show empty state if messages went to 0 (conversation cleared/loaded empty)
+    if (messages.length === 0 && prevMessages.length > 0) {
+      el.innerHTML = renderEmptyConversation();
+      renderedMessageIds.clear();
+      return;
+    }
+
+    // Append new messages, update existing streaming ones
+    for (const msg of messages) {
+      if (!renderedMessageIds.has(msg.id)) {
+        // Remove error banner before appending
+        const existingBanner = el.querySelector(".ai-chat-error-banner");
+        if (existingBanner) existingBanner.remove();
+
+        appendMessageElement(el, msg);
+        renderedMessageIds.add(msg.id);
+      } else {
+        // Update in-place for streaming text messages
+        updateMessageElement(el, msg);
+      }
+    }
+
+    // Update or add error banner
+    const existingBanner = el.querySelector(".ai-chat-error-banner");
+    if (turnState?.status === "failed" && turnState.errorMessage) {
+      if (existingBanner) {
+        existingBanner.textContent = turnState.errorMessage;
+      } else {
+        const bannerDiv = document.createElement("div");
+        bannerDiv.className = "ai-chat-error-banner";
+        bannerDiv.textContent = turnState.errorMessage;
+        el.appendChild(bannerDiv);
+      }
+    } else if (existingBanner) {
+      existingBanner.remove();
+    }
+
+    // Auto-scroll during streaming
+    if (shouldAutoScroll && turnState?.status === "streaming") {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function appendMessageElement(container: HTMLElement, msg: AIChatMessage): void {
+    if (msg.kind === "text" && (msg.role === "user" || msg.role === "assistant")) {
+      const row = document.createElement("div");
+      row.className = `ai-chat-message-row ${msg.role}`;
+      row.dataset.messageId = msg.id;
+      const bubble = document.createElement("div");
+      bubble.className = `ai-chat-message-bubble ${msg.role}`;
+      bubble.innerHTML = renderMultilineText(msg.text || "");
+      row.appendChild(bubble);
+      container.appendChild(row);
+      return;
+    }
+
+    // Tool card
+    const details = document.createElement("details");
+    details.className = `ai-chat-tool-card ${msg.kind} ${msg.status === "pending" ? "pending" : ""}`;
+    details.dataset.messageId = msg.id;
+    if (msg.kind === "approval" || msg.kind === "tool_result") {
+      details.open = true;
+    }
+
+    const payload = serializePayload(msg.jsonPayload);
+    const approvalId =
+      msg.kind === "approval" && payload && typeof payload === "object" && "approvalId" in payload
+        ? String((payload as Record<string, unknown>).approvalId)
+        : "";
+
+    details.innerHTML = `
+      <summary>
+        <span>${escapeHtml(toolCardTitle(msg))}</span>
+        <span class="ai-chat-tool-status">${escapeHtml(msg.status)}</span>
+      </summary>
+      <div class="ai-chat-tool-body">
+        ${msg.text ? `<div class="ai-chat-tool-copy">${renderMultilineText(msg.text)}</div>` : ""}
+        ${payload ? `<pre class="ai-chat-tool-payload">${escapeHtml(truncatePayload(JSON.stringify(payload, null, 2)))}</pre>` : ""}
+        ${msg.kind === "approval" && msg.status === "pending" ? `
+          <div class="ai-chat-approval-actions">
+            <button class="header-btn" data-action="approve" data-conversation-id="${escapeHtml(msg.conversationId)}" data-approval-id="${escapeHtml(approvalId)}" type="button">Approve</button>
+            <button class="header-btn" data-action="deny" data-conversation-id="${escapeHtml(msg.conversationId)}" data-approval-id="${escapeHtml(approvalId)}" type="button">Deny</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+    container.appendChild(details);
+  }
+
+  function updateMessageElement(container: HTMLElement, msg: AIChatMessage): void {
+    const el = container.querySelector(`[data-message-id="${CSS.escape(msg.id)}"]`);
+    if (!el) return;
+
+    if (msg.kind === "text" && msg.role === "assistant") {
+      const bubble = el.querySelector(".ai-chat-message-bubble");
+      if (bubble) {
+        bubble.innerHTML = renderMultilineText(msg.text || "");
+      }
+    }
+  }
+
+  function appendErrorBanner(container: HTMLElement, turnState: { status: string; errorMessage?: string } | undefined): void {
+    if (turnState?.status === "failed" && turnState.errorMessage) {
+      const div = document.createElement("div");
+      div.className = "ai-chat-error-banner";
+      div.textContent = turnState.errorMessage;
+      container.appendChild(div);
+    }
+  }
+
+  function renderEmptyNoConversation(): string {
+    return `
+      <div class="ai-chat-empty-state">
+        <div class="ai-chat-empty-title">No active conversation</div>
+        <div class="ai-chat-empty-copy">Create a conversation or send a message to start.</div>
+      </div>
+    `;
+  }
+
+  function renderEmptyConversation(): string {
+    return `
+      <div class="ai-chat-empty-state">
+        <div class="ai-chat-empty-title">Start with a grounded question</div>
+        <div class="ai-chat-empty-copy">Ask about campaigns, insights, audiences, creatives, or request an approved change.</div>
+        <div class="ai-chat-suggestion-chips">
+          ${SUGGESTION_CHIPS.map((chip) => `<button class="ai-chat-chip" data-action="use-chip" type="button">${escapeHtml(chip)}</button>`).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  /** (Re-)create the model Dropdown after config innerHTML is set */
+  function mountModelDropdown(): void {
+    // Destroy previous instance
+    if (modelDropdown) {
+      modelDropdown.destroy();
+      modelDropdown = null;
+    }
+    if (!refs) return;
+    const anchor = refs.configContent.querySelector<HTMLDivElement>('[data-ref="model-selector-anchor"]');
+    if (!anchor) return;
+
+    const opts = buildModelDropdownOptions(authDraft.model);
+    modelDropdown = new Dropdown(anchor, {
+      placeholder: getModelDropdownPlaceholder(authDraft.model, getAIChatState().authInfo, authDraft),
+      searchable: opts.length > 5,
+      onSelect: (value) => {
+        if (value !== null) {
+          authDraft.model = value;
+        }
+      },
+    });
+    modelDropdown.setOptions(opts);
+    modelDropdown.setValue(authDraft.model || null);
+  }
+
+  // ── Event delegation ───────────────────────────────────
 
   drawer.addEventListener("click", (event) => {
     const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
     if (!target) return;
 
     const action = target.dataset.action;
+    if (action === "use-chip") {
+      composerDraft = target.textContent?.trim() || "";
+      if (refs) refs.textareaEl.value = composerDraft;
+      refs?.textareaEl.focus();
+      return;
+    }
+
     void handleAction(action || "", target);
   });
 
@@ -285,74 +620,37 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     const target = event.target as HTMLElement | null;
     if (!target) return;
 
-    if (target.id === "ai-chat-textarea") {
-      composerDraft = (target as HTMLTextAreaElement).value;
-      return;
-    }
+    // Skip textarea — handled directly
+    if (target.id === "ai-chat-textarea") return;
 
-    if (target instanceof HTMLSelectElement && target.name === "model") {
-      authDraft.model = target.value;
-      return;
-    }
     if (!(target instanceof HTMLInputElement)) return;
     if (target.name === "providerName") authDraft.providerName = target.value;
     if (target.name === "baseUrl") authDraft.baseUrl = target.value;
     if (target.name === "apiKey") authDraft.apiKey = target.value;
-  });
 
-  drawer.addEventListener("keydown", (event) => {
-    if (!(event.target instanceof HTMLTextAreaElement) || event.target.id !== "ai-chat-textarea") {
-      return;
-    }
-
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void sendMessage();
+    if (
+      getAIChatState().configOpen &&
+      (target.name === "providerName" || target.name === "baseUrl" || target.name === "apiKey")
+    ) {
+      scheduleModelFetch();
     }
   });
 
-  async function boot(): Promise<void> {
-    if (didBoot) return;
-    didBoot = true;
-    setAIChatLoading(true);
+  // ── Subscribe ──────────────────────────────────────────
 
-    try {
-      const [authInfo, conversations] = await Promise.all([
-        options.rpc.request.aiGetAuthInfo({}),
-        options.rpc.request.aiChatListConversations({}),
-      ]);
-
-      setAIChatAuthInfo(authInfo);
-      syncAuthDraft(authInfo);
-      setAIChatConversations(conversations);
-
-      const firstConversationId = getAIChatState().activeConversationId;
-      if (firstConversationId) {
-        await loadConversation(firstConversationId);
-      }
-    } catch (error) {
-      options.showToast(getErrorMessage(error), "error");
-    } finally {
-      setAIChatLoading(false);
-      render();
+  const unsubscribe = subscribeAIChatState(() => {
+    if (!didMount) {
+      mount();
     }
-  }
+    reconcile();
+  });
+  void unsubscribe;
 
-  function open(): void {
-    setAIChatDrawerOpen(true);
-  }
+  options.rpc.addMessageListener("aiChatEvent", (event) => {
+    void applyEvent(event);
+  });
 
-  function close(): void {
-    setAIChatDrawerOpen(false);
-  }
-
-  function toggle(): void {
-    const state = getAIChatState();
-    if (!didBoot) {
-      void boot();
-    }
-    setAIChatDrawerOpen(!state.isOpen);
-  }
+  // ── Action handlers (business logic — unchanged) ──────
 
   async function handleAction(action: string, target: HTMLElement): Promise<void> {
     switch (action) {
@@ -368,14 +666,11 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "new-conversation":
         await createConversation();
         return;
-      case "select-conversation":
-        await selectConversation(target.dataset.conversationId || "");
-        return;
       case "rename-conversation":
-        renameConversation(target.dataset.conversationId || "");
+        renameConversation(getAIChatState().activeConversationId || "");
         return;
       case "delete-conversation":
-        deleteConversation(target.dataset.conversationId || "");
+        deleteConversation(getAIChatState().activeConversationId || "");
         return;
       case "rebind-conversation":
         rebindConversation();
@@ -411,6 +706,47 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
   }
 
+  async function boot(): Promise<void> {
+    if (didBoot) return;
+    didBoot = true;
+    setAIChatLoading(true);
+
+    try {
+      const [authInfo, conversations] = await Promise.all([
+        options.rpc.request.aiGetAuthInfo({}),
+        options.rpc.request.aiChatListConversations({}),
+      ]);
+
+      setAIChatAuthInfo(authInfo);
+      syncAuthDraft(authInfo);
+      setAIChatConversations(conversations);
+
+      const firstConversationId = getAIChatState().activeConversationId;
+      if (firstConversationId) {
+        await loadConversation(firstConversationId);
+      }
+    } catch (error) {
+      options.showToast(getErrorMessage(error), "error");
+    } finally {
+      setAIChatLoading(false);
+    }
+  }
+
+  function open(): void {
+    setAIChatDrawerOpen(true);
+  }
+
+  function close(): void {
+    setAIChatDrawerOpen(false);
+  }
+
+  function toggle(): void {
+    if (!didBoot) {
+      void boot();
+    }
+    setAIChatDrawerOpen(!getAIChatState().isOpen);
+  }
+
   async function createConversation(): Promise<void> {
     try {
       const conversation = await options.rpc.request.aiChatCreateConversation({
@@ -444,8 +780,6 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     setAIChatActiveConversation(conversationId);
     if (!state.messagesByConversation[conversationId]) {
       await loadConversation(conversationId);
-    } else {
-      render();
     }
   }
 
@@ -611,14 +945,62 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   }
 
   async function fetchModels(): Promise<void> {
-    try {
-      const authInfo = getAIChatState().authInfo;
-      const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
-      cachedModelOptions = await options.rpc.request.aiListModels({ authType });
-      render();
-    } catch {
-      // Silently fall back to empty list — user can still type a model ID
+    const requestId = ++latestModelFetchRequestId;
+    const authInfo = getAIChatState().authInfo;
+    const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
+    const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
+    const hasStoredApiKey = Boolean(authInfo?.hasApiKey);
+
+    if (authType === "api_key" && !hasDraftApiKey && !hasStoredApiKey) {
+      cachedModelOptions = [];
+      modelOptionsStatus = "idle";
+      if (refs && getAIChatState().configOpen) {
+        refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+        mountModelDropdown();
+      }
+      return;
     }
+
+    modelOptionsStatus = "loading";
+    if (refs && getAIChatState().configOpen) {
+      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+      mountModelDropdown();
+    }
+
+    try {
+      const models = await options.rpc.request.aiListModels({
+        authType,
+        providerName: authType === "api_key" ? authDraft.providerName.trim() || undefined : undefined,
+        baseUrl: authType === "api_key" ? authDraft.baseUrl.trim() : undefined,
+        apiKey: authType === "api_key" ? authDraft.apiKey.trim() || undefined : undefined,
+      });
+      if (requestId !== latestModelFetchRequestId) return;
+      cachedModelOptions = models;
+      modelOptionsStatus = "loaded";
+    } catch {
+      if (requestId !== latestModelFetchRequestId) return;
+      cachedModelOptions = [];
+      modelOptionsStatus = "failed";
+    }
+
+    if (refs && getAIChatState().configOpen) {
+      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+      mountModelDropdown();
+    }
+  }
+
+  function scheduleModelFetch(): void {
+    const authInfo = getAIChatState().authInfo;
+    if (authInfo?.authType === "oauth") return;
+
+    if (modelFetchTimer !== null) {
+      window.clearTimeout(modelFetchTimer);
+    }
+
+    modelFetchTimer = window.setTimeout(() => {
+      modelFetchTimer = null;
+      void fetchModels();
+    }, 400);
   }
 
   async function sendMessage(): Promise<void> {
@@ -637,6 +1019,8 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       });
 
       composerDraft = "";
+      if (refs) refs.textareaEl.value = "";
+      shouldAutoScroll = true;
       upsertAIChatConversation(result.conversation);
       setAIChatActiveConversation(result.conversation.id);
       appendAIChatMessage(result.conversation.id, result.userMessage);
@@ -645,7 +1029,6 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         status: "streaming",
       });
       open();
-      render();
     } catch (error) {
       options.showToast(getErrorMessage(error), "error");
     }
@@ -817,7 +1200,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
   }
 
-  render();
+  // Initial mount + render
+  mount();
+  reconcile();
 
   return {
     boot,
@@ -827,26 +1212,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   };
 }
 
-function renderConversationListItem(conversation: AIConversation, isActive: boolean): string {
-  return `
-    <div class="ai-chat-conversation-item ${isActive ? "active" : ""}">
-      <button class="ai-chat-conversation-select" data-action="select-conversation" data-conversation-id="${escapeHtml(
-        conversation.id
-      )}" type="button">
-        <span class="ai-chat-conversation-title">${escapeHtml(conversation.title)}</span>
-        <span class="ai-chat-conversation-time">${escapeHtml(formatRelativeTime(conversation.updatedAt))}</span>
-      </button>
-      <div class="ai-chat-conversation-tools">
-        <button class="ai-chat-mini-btn" data-action="rename-conversation" data-conversation-id="${escapeHtml(
-          conversation.id
-        )}" type="button">Rename</button>
-        <button class="ai-chat-mini-btn danger" data-action="delete-conversation" data-conversation-id="${escapeHtml(
-          conversation.id
-        )}" type="button">Delete</button>
-      </div>
-    </div>
-  `;
-}
+// ── Rendering helpers (pure functions) ───────────────────
 
 function renderSelectionLine(label: string, value: string | null): string {
   return `${label}: ${value || `No ${label.toLowerCase()}`}`;
@@ -864,6 +1230,7 @@ function renderHeaderStatusLine(
   if (!conversation) return "Send a message to start a pinned conversation";
   if (turnState?.status === "streaming") return `Running with ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
   if (turnState?.status === "awaiting-approval") return "Waiting for approval";
+
   if (turnState?.status === "failed") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • last turn failed`;
   if (turnState?.status === "cancelled") return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model} • turn cancelled`;
   return `Pinned provider: ${conversation.providerName || "Unknown provider"} • ${conversation.model}`;
@@ -931,30 +1298,52 @@ function formatPendingRebindContext(
   return `${profileName || "No profile"} / ${accountId || "No account"} / ${authSummary}`;
 }
 
-function renderModelSelector(currentModel: string, isOAuth: boolean): string {
-  if (cachedModelOptions.length === 0) {
-    // Fallback to text input if models haven't loaded yet
-    return `<input class="form-input" name="model" value="${escapeHtml(currentModel)}" placeholder="e.g. gpt-4o" />`;
+/** Returns a placeholder div that will be hydrated into a Dropdown after innerHTML */
+function renderModelSelectorAnchor(): string {
+  return `<div data-ref="model-selector-anchor"></div>`;
+}
+
+/** Build DropdownOption[] from cachedModelOptions (or a single-option fallback) */
+function buildModelDropdownOptions(currentModel: string): DropdownOption[] {
+  if (cachedModelOptions.length > 0) {
+    return cachedModelOptions.map((m) => ({
+      value: m.id,
+      label: m.name,
+      sublabel: m.provider,
+    }));
+  }
+  // No fetched models yet — show current model as the only option if available
+  if (currentModel) {
+    return [{ value: currentModel, label: currentModel }];
+  }
+  return [];
+}
+
+function getModelDropdownPlaceholder(
+  currentModel: string,
+  authInfo: AIAuthInfo | null,
+  authDraft: AuthDraft
+): string {
+  const requiresApiKey = authInfo?.authType !== "oauth";
+  const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
+
+  if (requiresApiKey && !authInfo?.hasApiKey && !hasDraftApiKey && !currentModel) {
+    return "Enter API key to load models";
   }
 
-  const grouped = new Map<string, ModelOption[]>();
-  for (const m of cachedModelOptions) {
-    const list = grouped.get(m.provider) || [];
-    list.push(m);
-    grouped.set(m.provider, list);
+  if (modelOptionsStatus === "loading" && !currentModel) {
+    return "Loading models...";
   }
 
-  const optionHtml = isOAuth || grouped.size <= 1
-    ? cachedModelOptions.map((m) =>
-        `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
-      ).join("")
-    : Array.from(grouped.entries()).map(([provider, models]) =>
-        `<optgroup label="${escapeHtml(provider)}">${models.map((m) =>
-          `<option value="${escapeHtml(m.id)}" ${m.id === currentModel ? "selected" : ""}>${escapeHtml(m.name)}</option>`
-        ).join("")}</optgroup>`
-      ).join("");
+  if (modelOptionsStatus === "failed" && !currentModel) {
+    return "Unable to load models";
+  }
 
-  return `<select class="form-input" name="model">${optionHtml}</select>`;
+  if (modelOptionsStatus === "loaded" && cachedModelOptions.length === 0 && !currentModel) {
+    return "No models available";
+  }
+
+  return "Select model";
 }
 
 function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
@@ -970,7 +1359,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         <div class="ai-chat-config-status ready">${oauthStatus}</div>
         <label class="ai-chat-field">
           <span>Model</span>
-          ${renderModelSelector(authDraft.model, true)}
+          ${renderModelSelectorAnchor()}
         </label>
         <div class="ai-chat-config-actions">
           <button class="header-btn" data-action="save-oauth-model" type="button">Save Model</button>
@@ -1000,7 +1389,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         </label>
         <label class="ai-chat-field">
           <span>Model</span>
-          ${renderModelSelector(authDraft.model, false)}
+          ${renderModelSelectorAnchor()}
         </label>
       </div>
       <label class="ai-chat-field">
@@ -1021,95 +1410,6 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
   `;
 }
 
-function renderMessageViewport(
-  activeConversationId: string | null,
-  messages: AIChatMessage[],
-  loadingConversationId: string | null,
-  turnState: { status: string; errorMessage?: string } | undefined
-): string {
-  if (!activeConversationId) {
-    return `
-      <div class="ai-chat-empty-state">
-        <div class="ai-chat-empty-title">No active conversation</div>
-        <div class="ai-chat-empty-copy">Create a conversation or send a message to start.</div>
-      </div>
-    `;
-  }
-
-  if (loadingConversationId === activeConversationId) {
-    return `<div class="ai-chat-empty-state"><div class="ai-chat-empty-copy">Loading conversation...</div></div>`;
-  }
-
-  if (messages.length === 0) {
-    return `
-      <div class="ai-chat-empty-state">
-        <div class="ai-chat-empty-title">Start with a grounded question</div>
-        <div class="ai-chat-empty-copy">Ask about campaigns, insights, audiences, creatives, or request an approved change.</div>
-      </div>
-    `;
-  }
-
-  return `
-    ${messages.map((message) => renderMessage(message)).join("")}
-    ${
-      turnState?.status === "failed" && turnState.errorMessage
-        ? `<div class="ai-chat-error-banner">${escapeHtml(turnState.errorMessage)}</div>`
-        : ""
-    }
-  `;
-}
-
-function renderMessage(message: AIChatMessage): string {
-  if (message.kind === "text" && (message.role === "user" || message.role === "assistant")) {
-    return `
-      <div class="ai-chat-message-row ${message.role === "user" ? "user" : "assistant"}">
-        <div class="ai-chat-message-bubble ${message.role === "user" ? "user" : "assistant"}">
-          ${renderMultilineText(message.text || "")}
-        </div>
-      </div>
-    `;
-  }
-
-  const payload = serializePayload(message.jsonPayload);
-  const approvalId =
-    message.kind === "approval" && payload && typeof payload === "object" && "approvalId" in payload
-      ? String((payload as Record<string, unknown>).approvalId)
-      : "";
-
-  return `
-    <details class="ai-chat-tool-card ${message.kind} ${message.status === "pending" ? "pending" : ""}" ${
-      message.kind === "approval" || message.kind === "tool_result" ? "open" : ""
-    }>
-      <summary>
-        <span>${escapeHtml(toolCardTitle(message))}</span>
-        <span class="ai-chat-tool-status">${escapeHtml(message.status)}</span>
-      </summary>
-      <div class="ai-chat-tool-body">
-        ${message.text ? `<div class="ai-chat-tool-copy">${renderMultilineText(message.text)}</div>` : ""}
-        ${
-          payload
-            ? `<pre class="ai-chat-tool-payload">${escapeHtml(truncatePayload(JSON.stringify(payload, null, 2)))}</pre>`
-            : ""
-        }
-        ${
-          message.kind === "approval" && message.status === "pending"
-            ? `
-              <div class="ai-chat-approval-actions">
-                <button class="header-btn" data-action="approve" data-conversation-id="${escapeHtml(
-                  message.conversationId
-                )}" data-approval-id="${escapeHtml(approvalId)}" type="button">Approve</button>
-                <button class="header-btn" data-action="deny" data-conversation-id="${escapeHtml(
-                  message.conversationId
-                )}" data-approval-id="${escapeHtml(approvalId)}" type="button">Deny</button>
-              </div>
-            `
-            : ""
-        }
-      </div>
-    </details>
-  `;
-}
-
 function toolCardTitle(message: AIChatMessage): string {
   if (message.kind === "tool_call") return "Tool Call";
   if (message.kind === "tool_result") return "Tool Result";
@@ -1122,7 +1422,6 @@ function serializePayload(payload: unknown): Record<string, unknown> | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return payload === null || payload === undefined ? null : { value: payload };
   }
-
   return payload as Record<string, unknown>;
 }
 
@@ -1201,6 +1500,5 @@ function getErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
   }
-
   return "Something went wrong.";
 }

@@ -1,0 +1,70 @@
+/* ── Welcome Panel ────────────────────────────────────── */
+
+.welcome-panel {
+  max-width: 720px;
+  margin: 40px auto;
+  text-align: center;
+}
+
+.welcome-panel h2 {
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  letter-spacing: -0.3px;
+}
+
+.welcome-panel p {
+  color: var(--text-secondary);
+  margin-bottom: 32px;
+}
+
+.welcome-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  text-align: left;
+}
+
+.welcome-card {
+  padding: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.welcome-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-surface-hover);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.welcome-card-icon {
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+}
+
+.welcome-card-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.welcome-card:hover .welcome-card-icon {
+  color: var(--accent);
+}
+
+.welcome-card-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.welcome-card-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}

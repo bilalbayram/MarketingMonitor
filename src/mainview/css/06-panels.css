@@ -1,0 +1,18 @@
+/* ── Panel Container ──────────────────────────────────── */
+
+.panel {
+  max-width: 960px;
+}
+
+.panel-title {
+  font-size: 18px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  letter-spacing: -0.3px;
+}
+
+.panel-description {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 20px;
+}

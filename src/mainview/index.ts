@@ -23,7 +23,8 @@ import type {
   NavGroup,
 } from "../shared/types";
 import { NAV_GROUPS, ROUTES, getRoutesForGroup, getNavGroup } from "../shared/commands";
-import { clearActive, getFirstVisibleGroupId, initSidebar, isGroupVisible, navigateTo } from "./components/sidebar";
+import { iconSparkles, iconClock, iconBookmark, iconHome, iconSettings } from "./lib/icons";
+import { clearActive, getFirstVisibleGroupId, initSidebar, isGroupVisible, navigateTo, setSidebarCollapsed } from "./components/sidebar";
 import { renderCommandForm, setFilePickerFn, getCurrentRoute } from "./components/command-form";
 import { renderResult } from "./components/result-panel";
 import { isSuccess, getErrorMessage } from "./components/result-normalizers";
@@ -96,7 +97,15 @@ type MarketingMonitorRPC = {
       aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
-      aiListModels: { params: { authType: "api_key" | "oauth" }; response: Array<{ id: string; name: string; provider: string }> };
+      aiListModels: {
+        params: {
+          authType: "api_key" | "oauth";
+          providerName?: string;
+          baseUrl?: string;
+          apiKey?: string;
+        };
+        response: Array<{ id: string; name: string; provider: string }>;
+      };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
       checkForUpdate: { params: {}; response: { updateAvailable: boolean; version: string; hash: string; error: string } };
       downloadUpdate: { params: {}; response: { updateAvailable: boolean; updateReady: boolean; error: string } };
@@ -589,6 +598,11 @@ async function boot() {
   try {
     appSettings = await electrobun.rpc!.request.getSettings({});
     applyThemePreference();
+    setSidebarCollapsed(appSettings.sidebar_collapsed, async (collapsed) => {
+      if (appSettings) {
+        await saveSettingsLocally({ ...appSettings, sidebar_collapsed: collapsed });
+      }
+    });
     await refreshCliState();
     await resolveProfilesAndContext();
 
@@ -605,6 +619,12 @@ async function boot() {
   } catch (err) {
     console.error("Boot error:", err);
   }
+
+  // Populate icon buttons
+  document.getElementById("settings-icon")!.innerHTML = iconSettings(16);
+  document.getElementById("btn-ai-chat")!.innerHTML = iconSparkles(16);
+  document.getElementById("btn-history")!.innerHTML = iconClock(16);
+  document.getElementById("btn-save-query")!.innerHTML = iconBookmark(16);
 
   document.getElementById("btn-settings")!.addEventListener("click", showSettings);
   document.getElementById("btn-ai-chat")!.addEventListener("click", () => {
@@ -791,7 +811,7 @@ function updateBreadcrumb(label: string, sub?: string) {
 }
 
 function setBreadcrumbSegments(segments: BreadcrumbSegment[]): void {
-  let html = `<span class="breadcrumb-home" data-breadcrumb-home="true">Home</span>`;
+  let html = `<span class="breadcrumb-home" data-breadcrumb-home="true" title="Home">${iconHome(14)}</span>`;
   for (const [index, segment] of segments.entries()) {
     const isLast = index === segments.length - 1;
     const classes = ["breadcrumb-segment"];

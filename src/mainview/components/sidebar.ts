@@ -11,6 +11,8 @@ import {
   selectAdAccount,
   subscribe,
 } from "../state/account-context";
+import { Dropdown } from "./dropdown";
+import { iconChevronLeft, iconChevronRight } from "../lib/icons";
 
 export type SidebarCallback = (navGroupId: string) => void;
 export type SidebarContextCallbacks = {
@@ -24,6 +26,10 @@ let onNavigate: SidebarCallback = () => {};
 let onProfileChange: SidebarContextCallbacks["onProfileChange"] = () => {};
 let onModeChange: SidebarContextCallbacks["onModeChange"] = () => {};
 let onAdAccountChange: SidebarContextCallbacks["onAdAccountChange"] = () => {};
+let profileDropdown: Dropdown | null = null;
+let accountDropdown: Dropdown | null = null;
+let isCollapsed = false;
+let onCollapseChange: ((collapsed: boolean) => void) | null = null;
 
 const READ_ONLY_GROUP_IDS = new Set([
   "campaign-explorer",
@@ -56,7 +62,7 @@ export function initSidebar(
     const btn = document.createElement("button");
     btn.className = "nav-item";
     btn.dataset.groupId = group.id;
-    btn.innerHTML = `<span class="nav-icon">${group.icon}</span>${group.label}`;
+    btn.innerHTML = `<span class="nav-icon">${group.icon}</span><span class="sidebar-label">${group.label}</span>`;
     btn.addEventListener("click", () => navigateTo(group.id));
     nav.appendChild(btn);
   }
@@ -64,6 +70,7 @@ export function initSidebar(
   initModeSwitch();
   initProfileSelector();
   initAccountSelector();
+  initCollapseToggle();
 
   subscribe(refreshSidebarState);
   refreshSidebarState();
@@ -86,6 +93,13 @@ export function clearActive(): void {
   document.querySelectorAll(".nav-item").forEach((el) => el.classList.remove("active"));
 }
 
+/** Set initial collapsed state from settings and register the change callback */
+export function setSidebarCollapsed(collapsed: boolean, onChange?: (collapsed: boolean) => void): void {
+  onCollapseChange = onChange ?? null;
+  isCollapsed = collapsed;
+  applyCollapsedState();
+}
+
 function initModeSwitch(): void {
   const readOnlyBtn = document.getElementById("mode-read-only") as HTMLButtonElement;
   const powerUserBtn = document.getElementById("mode-power-user") as HTMLButtonElement;
@@ -104,25 +118,60 @@ function initModeSwitch(): void {
 }
 
 function initProfileSelector(): void {
-  const selector = document.getElementById("profile-selector") as HTMLSelectElement;
+  const anchor = document.getElementById("profile-selector")!;
 
-  selector.addEventListener("change", () => {
-    const nextProfile = selector.value || null;
-    setActiveProfile(nextProfile);
-    onProfileChange?.(nextProfile);
+  profileDropdown = new Dropdown(anchor, {
+    placeholder: "Choose profile",
+    searchable: false,
+    onSelect: (value) => {
+      const nextProfile = value || null;
+      setActiveProfile(nextProfile);
+      onProfileChange?.(nextProfile);
+    },
   });
 }
 
 function initAccountSelector(): void {
-  const selector = document.getElementById("account-selector") as HTMLSelectElement;
+  const anchor = document.getElementById("account-selector")!;
 
-  selector.addEventListener("change", () => {
-    const nextAccountId = selector.value || null;
-    if (nextAccountId) {
-      selectAdAccount(nextAccountId);
-    }
-    onAdAccountChange?.(nextAccountId);
+  accountDropdown = new Dropdown(anchor, {
+    placeholder: "Select ad account",
+    searchable: true,
+    onSelect: (value) => {
+      const nextAccountId = value || null;
+      if (nextAccountId) {
+        selectAdAccount(nextAccountId);
+      }
+      onAdAccountChange?.(nextAccountId);
+    },
   });
+}
+
+function initCollapseToggle(): void {
+  const collapseBtn = document.getElementById("sidebar-collapse-toggle");
+  const collapseIcon = document.getElementById("collapse-icon");
+
+  if (collapseBtn && collapseIcon) {
+    collapseIcon.innerHTML = iconChevronLeft(14);
+
+    collapseBtn.addEventListener("click", () => {
+      isCollapsed = !isCollapsed;
+      applyCollapsedState();
+      onCollapseChange?.(isCollapsed);
+    });
+  }
+}
+
+function applyCollapsedState(): void {
+  const sidebar = document.getElementById("sidebar");
+  const collapseIcon = document.getElementById("collapse-icon");
+
+  if (sidebar) {
+    sidebar.classList.toggle("collapsed", isCollapsed);
+  }
+  if (collapseIcon) {
+    collapseIcon.innerHTML = isCollapsed ? iconChevronRight(14) : iconChevronLeft(14);
+  }
 }
 
 function refreshSidebarState(): void {
@@ -150,34 +199,22 @@ function refreshModeSwitch(): void {
 }
 
 function refreshProfileSelector(): void {
-  const selector = document.getElementById("profile-selector") as HTMLSelectElement | null;
-  if (!selector) return;
+  if (!profileDropdown) return;
 
   const profiles = getProfiles();
   const selected = getActiveProfile();
-  selector.innerHTML = "";
 
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = profiles.length === 0 ? "No profiles found" : "Choose profile";
-  placeholder.selected = !selected;
-  placeholder.disabled = profiles.length === 0;
-  selector.appendChild(placeholder);
-
-  for (const profile of profiles) {
-    const opt = document.createElement("option");
-    opt.value = profile.name;
-    opt.textContent = profile.name;
-    opt.selected = profile.name === selected;
-    selector.appendChild(opt);
-  }
-
-  selector.disabled = profiles.length === 0;
+  profileDropdown.setOptions(
+    profiles.map((p) => ({ value: p.name, label: p.name }))
+  );
+  profileDropdown.setValue(selected);
+  profileDropdown.setDisabled(profiles.length === 0);
 }
 
 function refreshAccountSelector(): void {
+  if (!accountDropdown) return;
+
   const container = document.getElementById("sidebar-account")!;
-  const selector = document.getElementById("account-selector") as HTMLSelectElement;
   const accounts = getAdAccounts();
   const selected = getSelectedAdAccountId();
 
@@ -187,12 +224,12 @@ function refreshAccountSelector(): void {
   }
 
   container.style.display = "";
-  selector.innerHTML = "";
-  for (const acct of accounts) {
-    const opt = document.createElement("option");
-    opt.value = acct.id;
-    opt.textContent = `${acct.name} (${acct.id})`;
-    if (acct.id === selected) opt.selected = true;
-    selector.appendChild(opt);
-  }
+  accountDropdown.setOptions(
+    accounts.map((acct) => ({
+      value: acct.id,
+      label: acct.name,
+      sublabel: acct.id,
+    }))
+  );
+  accountDropdown.setValue(selected);
 }

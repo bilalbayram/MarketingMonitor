@@ -860,27 +860,11 @@ export const ROUTES: CommandRoute[] = [
 
 // ── Navigation Groups ────────────────────────────────────
 
-const ICONS: Record<string, string> = {
-  Auth: "\u{1F512}",
-  API: "\u{1F4E1}",
-  "Campaign Explorer": "\u{1F9ED}",
-  Campaigns: "\u{1F4E3}",
-  "Ad Sets": "\u{1F4CB}",
-  Ads: "\u{1F5BC}",
-  Creatives: "\u{1F3A8}",
-  Audiences: "\u{1F465}",
-  Catalogs: "\u{1F6CD}",
-  Instagram: "\u{1F4F7}",
-  Insights: "\u{1F4CA}",
-  Schema: "\u{1F5C4}",
-  Ops: "\u{2699}",
-  Smoke: "\u{1F6A8}",
-  Enterprise: "\u{1F3E2}",
-  Diagnostics: "\u{1FA7A}",
-  Plugins: "\u{1F9E9}",
-  Changelog: "\u{1F4C3}",
-  Lint: "\u{2705}",
-};
+import { NAV_ICONS } from "../mainview/lib/icons";
+
+const ICONS: Record<string, string> = Object.fromEntries(
+  Object.entries(NAV_ICONS).map(([label, iconFn]) => [label, iconFn(16)])
+);
 
 // Build nav groups from routes
 const groupOrder = [
