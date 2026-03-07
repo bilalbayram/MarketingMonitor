@@ -215,11 +215,14 @@ export function renderInsightsPanel(
     return executeFn({ ...request, __silent: true } as CommandRequest);
   }
 
-  function buildDateParam(): string {
+  function buildDailyParams(): string {
+    const parts = ["time_increment=1"];
     if (state.customRange) {
-      return `time_range={"since":"${state.customRange.since}","until":"${state.customRange.until}"}`;
+      parts.push(`time_range={"since":"${state.customRange.since}","until":"${state.customRange.until}"}`);
+    } else {
+      parts.push(`date_preset=${state.period.value}`);
     }
-    return `date_preset=${state.period.value}`;
+    return parts.join(",");
   }
 
   function buildDateFlags(): Record<string, string> {
@@ -251,7 +254,7 @@ export function renderInsightsPanel(
     state.targetingError = null;
     render();
 
-    const dateParam = buildDateParam();
+    const dailyParams = buildDailyParams();
     const dateFlags = buildDateFlags();
 
     // Fire all 3 requests in parallel
@@ -259,8 +262,12 @@ export function renderInsightsPanel(
       // Fetch 1: Daily metrics via raw Graph API
       executeSilently({
         commandPath: ["api", "get"],
-        args: [`/${graphId}/insights?time_increment=1&${dateParam}&fields=spend,impressions,clicks,reach,ctr,cpm,cpc,frequency`],
-        flags: { "follow-next": true },
+        args: [`/${graphId}/insights`],
+        flags: {
+          fields: "spend,impressions,clicks,reach,ctr,cpm,cpc,frequency",
+          params: dailyParams,
+          "follow-next": true,
+        },
         globalFlags: { output: "json" },
       }),
       // Fetch 2: Ad-level insights
