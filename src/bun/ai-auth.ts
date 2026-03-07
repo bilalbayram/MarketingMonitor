@@ -151,6 +151,14 @@ export function saveAIApiKey(params: AISaveApiKeyParams): AIAuthInfo {
   });
 }
 
+export function saveOAuthModelChoice(model: string): AIAuthInfo {
+  const tokens = getStoredOAuthTokens();
+  if (!tokens) {
+    throw new Error("Not logged in via OAuth.");
+  }
+  return saveOAuthTokens(tokens, model);
+}
+
 export function clearAIAuth(): void {
   clearAIAuthInfo();
 }

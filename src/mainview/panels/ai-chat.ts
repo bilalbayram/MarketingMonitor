@@ -38,6 +38,7 @@ type AIChatRPC = {
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
     aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
     aiListModels: (params: { authType: "api_key" | "oauth" }) => Promise<Array<{ id: string; name: string; provider: string }>>;
+    aiSaveOAuthModel: (params: { model: string }) => Promise<AIAuthInfo>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
     aiChatCreateConversation: (params: {
@@ -335,6 +336,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "save-auth":
         await saveAuth();
         return;
+      case "save-oauth-model":
+        await saveOAuthModel();
+        return;
       case "clear-auth":
         await clearAuth();
         return;
@@ -490,6 +494,23 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       } else {
         options.showToast(result.error || "OAuth login failed.", "error");
       }
+    } catch (error) {
+      options.showToast(getErrorMessage(error), "error");
+    }
+  }
+
+  async function saveOAuthModel(): Promise<void> {
+    try {
+      const model = authDraft.model.trim();
+      if (!model) {
+        options.showToast("Please select a model.", "warning");
+        return;
+      }
+      const authInfo = await options.rpc.request.aiSaveOAuthModel({ model });
+      setAIChatAuthInfo(authInfo);
+      syncAuthDraft(authInfo);
+      setAIChatConfigOpen(false);
+      options.showToast(`Model set to ${model}.`, "success");
     } catch (error) {
       options.showToast(getErrorMessage(error), "error");
     }
@@ -765,20 +786,36 @@ function renderModelSelector(currentModel: string, isOAuth: boolean): string {
 
 function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
   const isOAuth = authInfo?.authType === "oauth";
-  const oauthStatus = isOAuth
-    ? `Logged in via OAuth${authInfo?.oauthAccountId ? ` (${authInfo.oauthAccountId.slice(0, 12)}...)` : ""}${
-        authInfo?.oauthExpiresAt ? ` \u2022 expires ${formatRelativeTime(authInfo.oauthExpiresAt)}` : ""
-      }`
-    : "";
+
+  if (isOAuth) {
+    const oauthStatus = `Logged in via Codex${authInfo?.oauthAccountId ? ` (${authInfo.oauthAccountId.slice(0, 12)}...)` : ""}${
+      authInfo?.oauthExpiresAt ? ` \u2022 expires ${formatRelativeTime(authInfo.oauthExpiresAt)}` : ""
+    }`;
+
+    return `
+      <div class="ai-chat-config-card">
+        <div class="ai-chat-config-status ready">${oauthStatus}</div>
+        <label class="ai-chat-field">
+          <span>Model</span>
+          ${renderModelSelector(authDraft.model, true)}
+        </label>
+        <div class="ai-chat-config-actions">
+          <button class="header-btn" data-action="save-oauth-model" type="button">Save Model</button>
+          <button class="header-btn" data-action="start-oauth" type="button">Re-login</button>
+          <button class="header-btn" data-action="clear-auth" type="button">Logout</button>
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="ai-chat-config-card">
       <div class="ai-chat-config-status ${authInfo?.hasApiKey ? "ready" : "missing"}">
-        ${isOAuth ? oauthStatus : authInfo?.hasApiKey ? "API key saved" : "API key missing"}
+        ${authInfo?.hasApiKey ? "API key saved" : "API key missing"}
       </div>
       <div class="ai-chat-oauth-section">
         <button class="header-btn ai-chat-oauth-btn" data-action="start-oauth" type="button">
-          ${isOAuth ? "Re-login with OpenAI" : "Login with OpenAI"}
+          Login with OpenAI
         </button>
         <span class="ai-chat-oauth-hint">Use your ChatGPT Pro/Plus subscription</span>
       </div>
@@ -790,7 +827,7 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         </label>
         <label class="ai-chat-field">
           <span>Model</span>
-          ${renderModelSelector(authDraft.model, authInfo?.authType === "oauth")}
+          ${renderModelSelector(authDraft.model, false)}
         </label>
       </div>
       <label class="ai-chat-field">
@@ -800,12 +837,12 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
       <label class="ai-chat-field">
         <span>API Key</span>
         <input class="form-input" type="password" name="apiKey" value="${escapeHtml(authDraft.apiKey)}" placeholder="${
-          authInfo?.hasApiKey && !isOAuth ? "Saved. Enter a new key to replace it." : "sk-..."
+          authInfo?.hasApiKey ? "Saved. Enter a new key to replace it." : "sk-..."
         }" />
       </label>
       <div class="ai-chat-config-actions">
         <button class="header-btn" data-action="save-auth" type="button">Save</button>
-        ${authInfo?.hasApiKey ? `<button class="header-btn" data-action="clear-auth" type="button">${isOAuth ? "Logout" : "Clear"}</button>` : ""}
+        ${authInfo?.hasApiKey ? `<button class="header-btn" data-action="clear-auth" type="button">Clear</button>` : ""}
       </div>
     </div>
   `;
