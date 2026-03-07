@@ -1,4 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createOpenAI } from "@ai-sdk/openai";
 import type { AIAuthInfo, AIConversation, AISaveApiKeyParams } from "../shared/types";
 import {
   clearAIAuthInfo,
@@ -204,8 +205,9 @@ function resolveCodexModel(
   // Custom fetch that handles token refresh inline, header injection, and URL rewriting
   const codexFetch = createCodexFetch(tokens);
 
-  const provider = createOpenAICompatible({
-    name: "codex",
+  // Use @ai-sdk/openai which defaults to Responses API format —
+  // the Codex endpoint requires Responses API, not Chat Completions
+  const provider = createOpenAI({
     baseURL: DEFAULT_BASE_URL,
     apiKey: OAUTH_DUMMY_KEY,
     fetch: codexFetch,
@@ -215,7 +217,7 @@ function resolveCodexModel(
     providerName: "ChatGPT (Codex)",
     baseUrl: DEFAULT_BASE_URL,
     modelId,
-    model: provider.chatModel(modelId),
+    model: provider.responses(modelId),
   };
 }
 
