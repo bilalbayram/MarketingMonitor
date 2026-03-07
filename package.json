@@ -1,6 +1,6 @@
 {
 	"name": "marketing-monitor",
-	"version": "0.2.5",
+	"version": "0.2.6",
 	"type": "module",
 	"description": "Marketing Monitor: Native desktop GUI for metacli",
 	"license": "MIT",

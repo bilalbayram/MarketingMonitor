@@ -5,7 +5,7 @@ const isStableBuild = process.argv.some((arg) => arg === "--env=stable" || arg.s
 
 export default {
 	app: {
-		name: "marketing-monitor",
+		name: "MarketingMonitor",
 		identifier: "com.bilalbayram.marketingmonitor",
 		version: packageJson.version,
 	},
