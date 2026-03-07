@@ -1080,7 +1080,11 @@ function renderHeaderSubtitle(authInfo: AIAuthInfo | null, turnState: { status: 
 
 function renderModelSelector(currentModel: string, isOAuth: boolean): string {
   if (cachedModelOptions.length === 0) {
-    return `<input class="form-input" name="model" value="${escapeHtml(currentModel)}" placeholder="e.g. gpt-4o" />`;
+    // Always render a <select> — show current model or placeholder while loading
+    const currentOpt = currentModel
+      ? `<option value="${escapeHtml(currentModel)}" selected>${escapeHtml(currentModel)}</option>`
+      : `<option value="" disabled selected>Loading models...</option>`;
+    return `<select class="form-input" name="model">${currentOpt}</select>`;
   }
 
   const grouped = new Map<string, ModelOption[]>();
