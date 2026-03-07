@@ -12,6 +12,7 @@ import {
   subscribe,
 } from "../state/account-context";
 import { toGraphAccountId, toNumericAccountId } from "../lib/meta-ids";
+import { iconRefresh, iconCalendar } from "../lib/icons";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 export type ExportFn = (data: string, format: string, name: string) => Promise<void>;
@@ -160,6 +161,7 @@ type InsightsState = {
   adsetTargeting: Map<string, string[]>;
   loadingTargeting: boolean;
   targetingError: string | null;
+  datePopoverOpen: boolean;
 };
 
 // ── Main render ─────────────────────────────────────────
@@ -184,6 +186,7 @@ export function renderInsightsPanel(
     adsetTargeting: new Map(),
     loadingTargeting: false,
     targetingError: null,
+    datePopoverOpen: false,
   };
 
   const unsubscribe = subscribe(() => {
@@ -197,6 +200,7 @@ export function renderInsightsPanel(
     state.adsError = null;
     state.adsetTargeting = new Map();
     state.targetingError = null;
+    state.datePopoverOpen = false;
     render();
     void fetchAll();
   });
@@ -393,6 +397,7 @@ export function renderInsightsPanel(
       pill.addEventListener("click", () => {
         state.period = period;
         state.customRange = null;
+        state.datePopoverOpen = false;
         render();
         void fetchAll();
       });
@@ -400,43 +405,100 @@ export function renderInsightsPanel(
     }
     controls.appendChild(pills);
 
-    // Date range picker
-    const dateGroup = el("div", "insights-date-range");
-    const sinceInput = document.createElement("input") as HTMLInputElement;
-    sinceInput.type = "date";
-    sinceInput.className = "insights-date-input";
-    sinceInput.title = "Start date";
-    const untilInput = document.createElement("input") as HTMLInputElement;
-    untilInput.type = "date";
-    untilInput.className = "insights-date-input";
-    untilInput.title = "End date";
+    // Date range trigger (calendar icon + popover)
+    const dateTrigger = el("div", "insights-date-trigger");
 
     if (state.customRange) {
-      sinceInput.value = state.customRange.since;
-      untilInput.value = state.customRange.until;
+      const dateLabel = el("span", "insights-date-label");
+      dateLabel.textContent = `${state.customRange.since} → ${state.customRange.until}`;
+      dateTrigger.appendChild(dateLabel);
     }
 
-    const applyBtn = el("button", "btn btn-sm btn-primary");
-    applyBtn.textContent = "Apply";
-    applyBtn.addEventListener("click", () => {
-      if (sinceInput.value && untilInput.value) {
-        state.customRange = { since: sinceInput.value, until: untilInput.value };
-        render();
-        void fetchAll();
-      }
+    const calBtn = document.createElement("button") as HTMLButtonElement;
+    calBtn.type = "button";
+    calBtn.className = `insights-icon-btn${state.customRange ? " active" : ""}`;
+    calBtn.title = "Custom date range";
+    calBtn.innerHTML = iconCalendar(20);
+    calBtn.addEventListener("click", () => {
+      state.datePopoverOpen = !state.datePopoverOpen;
+      render();
     });
+    dateTrigger.appendChild(calBtn);
 
-    dateGroup.appendChild(sinceInput);
-    const dateSep = el("span", "insights-date-sep");
-    dateSep.textContent = "to";
-    dateGroup.appendChild(dateSep);
-    dateGroup.appendChild(untilInput);
-    dateGroup.appendChild(applyBtn);
-    controls.appendChild(dateGroup);
+    if (state.datePopoverOpen) {
+      const popover = el("div", "insights-date-popover");
+
+      const row = el("div", "insights-date-popover-row");
+      const sinceInput = document.createElement("input") as HTMLInputElement;
+      sinceInput.type = "date";
+      sinceInput.className = "insights-date-input";
+      sinceInput.title = "Start date";
+      const untilInput = document.createElement("input") as HTMLInputElement;
+      untilInput.type = "date";
+      untilInput.className = "insights-date-input";
+      untilInput.title = "End date";
+
+      if (state.customRange) {
+        sinceInput.value = state.customRange.since;
+        untilInput.value = state.customRange.until;
+      }
+
+      const dateSep = el("span", "insights-date-sep");
+      dateSep.textContent = "to";
+      row.appendChild(sinceInput);
+      row.appendChild(dateSep);
+      row.appendChild(untilInput);
+      popover.appendChild(row);
+
+      const actions = el("div", "insights-date-popover-actions");
+      const applyBtn = el("button", "btn btn-sm btn-primary") as HTMLButtonElement;
+      applyBtn.textContent = "Apply";
+      applyBtn.addEventListener("click", () => {
+        if (sinceInput.value && untilInput.value) {
+          state.customRange = { since: sinceInput.value, until: untilInput.value };
+          state.datePopoverOpen = false;
+          render();
+          void fetchAll();
+        }
+      });
+      actions.appendChild(applyBtn);
+      popover.appendChild(actions);
+
+      dateTrigger.appendChild(popover);
+
+      // Dismiss on click outside or Escape
+      requestAnimationFrame(() => {
+        const onClickOutside = (e: MouseEvent) => {
+          if (!dateTrigger.contains(e.target as Node)) {
+            state.datePopoverOpen = false;
+            cleanup();
+            render();
+          }
+        };
+        const onEscape = (e: KeyboardEvent) => {
+          if (e.key === "Escape") {
+            state.datePopoverOpen = false;
+            cleanup();
+            render();
+          }
+        };
+        const cleanup = () => {
+          document.removeEventListener("mousedown", onClickOutside);
+          document.removeEventListener("keydown", onEscape);
+        };
+        document.addEventListener("mousedown", onClickOutside);
+        document.addEventListener("keydown", onEscape);
+      });
+    }
+
+    controls.appendChild(dateTrigger);
 
     // Refresh button
-    const refreshBtn = el("button", "btn btn-sm btn-secondary") as HTMLButtonElement;
-    refreshBtn.textContent = state.loading ? "Loading..." : "Refresh";
+    const refreshBtn = document.createElement("button") as HTMLButtonElement;
+    refreshBtn.type = "button";
+    refreshBtn.className = `insights-icon-btn${state.loading ? " loading" : ""}`;
+    refreshBtn.title = "Refresh";
+    refreshBtn.innerHTML = iconRefresh(20);
     refreshBtn.disabled = state.loading;
     refreshBtn.addEventListener("click", () => void fetchAll());
     controls.appendChild(refreshBtn);
