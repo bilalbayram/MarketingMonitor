@@ -68,6 +68,36 @@ jobs:
         if: steps.version.outputs.should_release == 'true'
         run: bun run typecheck
 
+      - name: Import Developer ID certificate
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          ELECTROBUN_CERT_P12_BASE64: ${{ secrets.ELECTROBUN_CERT_P12_BASE64 }}
+          ELECTROBUN_CERT_P12_PASSWORD: ${{ secrets.ELECTROBUN_CERT_P12_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "$ELECTROBUN_CERT_P12_BASE64" ]; then
+            echo "Missing ELECTROBUN_CERT_P12_BASE64 secret"
+            exit 1
+          fi
+
+          if [ -z "$ELECTROBUN_CERT_P12_PASSWORD" ]; then
+            echo "Missing ELECTROBUN_CERT_P12_PASSWORD secret"
+            exit 1
+          fi
+
+          CERT_PATH="$RUNNER_TEMP/electrobun-developer-id.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/electrobun-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 20)"
+
+          printf %s "$ELECTROBUN_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$ELECTROBUN_CERT_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
       - name: Build macOS release artifacts
         if: steps.version.outputs.should_release == 'true'
         env:
@@ -97,3 +127,12 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: artifacts/*
+
+      - name: Clean up signing keychain
+        if: always()
+        shell: bash
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/electrobun-signing.keychain-db"
+          if [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH"
+          fi

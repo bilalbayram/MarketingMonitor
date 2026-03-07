@@ -69,10 +69,14 @@ Current release assets come from `artifacts/` and include:
 
 Stable GitHub releases must be signed and notarized or macOS Gatekeeper will flag the downloaded app as damaged. The release workflow expects these GitHub Actions secrets:
 
+- `ELECTROBUN_CERT_P12_BASE64`
+- `ELECTROBUN_CERT_P12_PASSWORD`
 - `ELECTROBUN_DEVELOPER_ID`
 - `ELECTROBUN_APPLEID`
 - `ELECTROBUN_APPLEIDPASS`
 - `ELECTROBUN_TEAMID`
+
+`ELECTROBUN_CERT_P12_BASE64` should contain the base64-encoded Developer ID Application `.p12` export, and `ELECTROBUN_CERT_P12_PASSWORD` should contain the export password for that `.p12`.
 
 For a local preflight before pushing:
 
