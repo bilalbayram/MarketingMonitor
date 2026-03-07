@@ -389,7 +389,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     if (isActive) {
       html += `<button class="header-btn" data-action="cancel-turn" type="button">Cancel</button>`;
     }
-    html += `<button class="header-btn ai-chat-send-btn" data-action="send-message" type="button" ${canSend ? "" : "disabled"}>${iconSend(14)} Send</button>`;
+    html += `<button class="ai-chat-send-btn" data-action="send-message" type="button" title="Send message" ${canSend ? "" : "disabled"}>${iconSend(15)}</button>`;
     refs.buttonsEl.innerHTML = html;
   }
 
@@ -501,9 +501,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
 
     // Tool card
     const details = document.createElement("details");
-    details.className = `ai-chat-tool-card ${msg.kind} ${msg.status === "pending" ? "pending" : ""}`;
+    details.className = `ai-chat-tool-card ${msg.kind} ${msg.status}`;
     details.dataset.messageId = msg.id;
-    if (msg.kind === "approval" || msg.kind === "tool_result") {
+    if (msg.kind === "approval") {
       details.open = true;
     }
 
@@ -513,12 +513,15 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         ? String((payload as Record<string, unknown>).approvalId)
         : "";
 
+    const title = toolCardTitle(msg);
+    const hasBody = msg.text || payload || (msg.kind === "approval" && msg.status === "pending");
+
     details.innerHTML = `
       <summary>
-        <span>${escapeHtml(toolCardTitle(msg))}</span>
+        <span>${escapeHtml(title)}</span>
         <span class="ai-chat-tool-status">${escapeHtml(msg.status)}</span>
       </summary>
-      <div class="ai-chat-tool-body">
+      ${hasBody ? `<div class="ai-chat-tool-body">
         ${msg.text ? `<div class="ai-chat-tool-copy">${renderMultilineText(msg.text)}</div>` : ""}
         ${payload ? `<pre class="ai-chat-tool-payload">${escapeHtml(truncatePayload(JSON.stringify(payload, null, 2)))}</pre>` : ""}
         ${msg.kind === "approval" && msg.status === "pending" ? `
@@ -527,7 +530,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
             <button class="header-btn" data-action="deny" data-conversation-id="${escapeHtml(msg.conversationId)}" data-approval-id="${escapeHtml(approvalId)}" type="button">Deny</button>
           </div>
         ` : ""}
-      </div>
+      </div>` : ""}
     `;
     container.appendChild(details);
   }
@@ -1411,9 +1414,14 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
 }
 
 function toolCardTitle(message: AIChatMessage): string {
-  if (message.kind === "tool_call") return "Tool Call";
-  if (message.kind === "tool_result") return "Tool Result";
-  if (message.kind === "approval") return "Approval Required";
+  const payload = message.jsonPayload as Record<string, unknown> | null;
+  const toolName = payload?.toolName
+    ? String(payload.toolName).replaceAll("_", " ")
+    : null;
+
+  if (message.kind === "tool_call") return toolName ?? "Tool Call";
+  if (message.kind === "tool_result") return toolName ? `${toolName} result` : "Tool Result";
+  if (message.kind === "approval") return toolName ? `Approve: ${toolName}` : "Approval Required";
   if (message.kind === "error") return "Error";
   return "Status";
 }
