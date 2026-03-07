@@ -113,9 +113,8 @@
 }
 
 .insights-kpi-card {
-  flex: 1 0 100px;
-  min-width: 100px;
-  max-width: 160px;
+  flex: 1 1 0;
+  min-width: 90px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -131,6 +130,7 @@
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .insights-kpi-label {

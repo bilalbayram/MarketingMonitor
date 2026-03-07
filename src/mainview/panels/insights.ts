@@ -360,6 +360,7 @@ export function renderInsightsPanel(
   function render(): void {
     const selectedAccountId = getSelectedAdAccountId();
     const selectedAccount = getAdAccounts().find((a) => a.id === selectedAccountId);
+    const currSym = getCurrencySymbol(selectedAccount?.currency || "USD");
 
     container.innerHTML = "";
 
@@ -487,7 +488,7 @@ export function renderInsightsPanel(
     for (const metric of METRICS) {
       const value = metric.compute ? metric.compute(totals) : num(totals[metric.key]);
       if (value === null || (value === 0 && metric.key !== "spend")) continue;
-      kpiGrid.appendChild(renderKpiCard(metric, value));
+      kpiGrid.appendChild(renderKpiCard(metric, value, currSym));
     }
     panel.appendChild(kpiGrid);
 
@@ -527,7 +528,7 @@ export function renderInsightsPanel(
       chartSection.appendChild(canvas);
       panel.appendChild(chartSection);
 
-      requestAnimationFrame(() => drawCombinedChart(canvas, state.dailyRows));
+      requestAnimationFrame(() => drawCombinedChart(canvas, state.dailyRows, currSym));
     }
 
     // ── Derived Metric Mini-Charts ────────────────────
@@ -547,7 +548,7 @@ export function renderInsightsPanel(
         const latestVal = chart.compute(latestRow);
         if (latestVal !== null) {
           const valEl = el("span", "insights-derived-value");
-          valEl.textContent = formatValue(latestVal, chart.format);
+          valEl.textContent = formatValue(latestVal, chart.format, currSym);
           header.appendChild(valEl);
         }
 
@@ -560,7 +561,7 @@ export function renderInsightsPanel(
         derivedGrid.appendChild(card);
 
         requestAnimationFrame(() =>
-          drawMetricChart(canvas, state.dailyRows, chart.key, chart.format, chart.color, chart.compute)
+          drawMetricChart(canvas, state.dailyRows, chart.key, chart.format, chart.color, chart.compute, currSym)
         );
       }
 
@@ -603,7 +604,7 @@ export function renderInsightsPanel(
       emptyEl.textContent = "No active ads in this period.";
       adsSection.appendChild(emptyEl);
     } else {
-      adsSection.appendChild(renderAdsTable(state.adRows));
+      adsSection.appendChild(renderAdsTable(state.adRows, currSym));
     }
 
     panel.appendChild(adsSection);
@@ -612,11 +613,11 @@ export function renderInsightsPanel(
 
   // ── KPI Card ────────────────────────────────────────
 
-  function renderKpiCard(metric: MetricDef, value: number): HTMLElement {
+  function renderKpiCard(metric: MetricDef, value: number, sym: string): HTMLElement {
     const card = el("div", "insights-kpi-card");
 
     const valueEl = el("div", "insights-kpi-value");
-    valueEl.textContent = formatValue(value, metric.format);
+    valueEl.textContent = formatValue(value, metric.format, sym);
 
     const labelEl = el("div", "insights-kpi-label");
     labelEl.textContent = metric.label;
@@ -628,7 +629,7 @@ export function renderInsightsPanel(
 
   // ── Combined Chart (bars + lines, dual Y-axis) ─────
 
-  function drawCombinedChart(canvas: HTMLCanvasElement, rows: any[]): void {
+  function drawCombinedChart(canvas: HTMLCanvasElement, rows: any[], sym: string): void {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -693,7 +694,7 @@ export function renderInsightsPanel(
       ctx.fillStyle = textMuted;
       ctx.font = "11px -apple-system, sans-serif";
       ctx.textAlign = "right";
-      ctx.fillText(formatCompact(gridVal), PAD_LEFT - 8, y + 4);
+      ctx.fillText(formatCompact(gridVal, sym), PAD_LEFT - 8, y + 4);
 
       // Right Y-axis (count)
       const countVal = maxCount - (maxCount / gridLines) * i;
@@ -768,6 +769,7 @@ export function renderInsightsPanel(
     format: MetricDef["format"],
     color: string,
     computeFn: (row: any) => number | null,
+    sym: string,
   ): void {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -819,7 +821,7 @@ export function renderInsightsPanel(
       ctx.fillStyle = textMuted;
       ctx.font = "10px -apple-system, sans-serif";
       ctx.textAlign = "right";
-      ctx.fillText(formatValueShort(gridVal, format), PAD_LEFT - 4, y + 3);
+      ctx.fillText(formatValueShort(gridVal, format, sym), PAD_LEFT - 4, y + 3);
     }
     ctx.setLineDash([]);
 
@@ -876,7 +878,7 @@ export function renderInsightsPanel(
 
   // ── Ads Table ───────────────────────────────────────
 
-  function renderAdsTable(rows: any[]): HTMLElement {
+  function renderAdsTable(rows: any[], sym: string): HTMLElement {
     const wrapper = el("div", "data-table-wrapper");
     const table = el("table", "data-table") as HTMLTableElement;
 
@@ -934,7 +936,7 @@ export function renderInsightsPanel(
           const metric = METRICS.find((m) => m.key === col.key);
           const val = metric?.compute ? metric.compute(row) : null;
           if (val != null) {
-            td.textContent = formatValue(val, col.format!);
+            td.textContent = formatValue(val, col.format!, sym);
             td.style.textAlign = "right";
             td.style.fontVariantNumeric = "tabular-nums";
           } else {
@@ -944,7 +946,7 @@ export function renderInsightsPanel(
         } else if (col.format) {
           const val = row[col.key];
           if (val != null && val !== "") {
-            td.textContent = formatValue(typeof val === "string" ? parseFloat(val) : num(val), col.format);
+            td.textContent = formatValue(typeof val === "string" ? parseFloat(val) : num(val), col.format, sym);
             td.style.textAlign = "right";
             td.style.fontVariantNumeric = "tabular-nums";
           } else {
@@ -952,12 +954,22 @@ export function renderInsightsPanel(
             td.style.textAlign = "right";
           }
         } else if (col.key === "ad_name") {
-          const nameText = String(row[col.key] || row.ad_id || "Unnamed Ad");
+          const nameText = String(row.ad_name || row.ad_id || "Unnamed Ad");
+          const adId = String(row.ad_id || "");
           td.textContent = nameText;
-          td.title = nameText;
+          td.title = adId ? `ID: ${adId} (click to copy)` : nameText;
           td.style.maxWidth = "200px";
           td.style.overflow = "hidden";
           td.style.textOverflow = "ellipsis";
+          td.style.cursor = adId ? "pointer" : "default";
+          if (adId) {
+            td.addEventListener("click", () => {
+              navigator.clipboard.writeText(adId);
+              const orig = td.textContent;
+              td.textContent = "Copied!";
+              setTimeout(() => { td.textContent = orig; }, 1000);
+            });
+          }
         } else {
           const val = row[col.key];
           td.textContent = val == null || val === "" ? "-" : String(val);
@@ -987,6 +999,16 @@ export function renderInsightsPanel(
   }
 }
 
+// ── Currency helper ─────────────────────────────────────
+
+function getCurrencySymbol(code: string): string {
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency: code, currencyDisplay: "narrowSymbol" })
+      .formatToParts(0)
+      .find(p => p.type === "currency")?.value || code;
+  } catch { return code; }
+}
+
 // ── Pure helpers (outside closure) ─────────────────────
 
 function num(v: any): number {
@@ -1008,13 +1030,13 @@ function aggregateRows(rows: any[]): Record<string, number> {
   return totals;
 }
 
-function formatValue(value: number, format: "currency" | "number" | "percent" | "ratio"): string {
+function formatValue(value: number, format: "currency" | "number" | "percent" | "ratio", sym = "$"): string {
   if (!Number.isFinite(value)) return "-";
   switch (format) {
     case "currency":
       return value >= 1000
-        ? `$${(value / 1000).toFixed(1)}k`
-        : `$${value.toFixed(2)}`;
+        ? `${sym}${(value / 1000).toFixed(1)}k`
+        : `${sym}${value.toFixed(2)}`;
     case "number":
       return value >= 1_000_000
         ? `${(value / 1_000_000).toFixed(1)}M`
@@ -1028,10 +1050,10 @@ function formatValue(value: number, format: "currency" | "number" | "percent" | 
   }
 }
 
-function formatCompact(value: number): string {
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1000) return `$${(value / 1000).toFixed(0)}k`;
-  return `$${value.toFixed(0)}`;
+function formatCompact(value: number, sym = "$"): string {
+  if (value >= 1_000_000) return `${sym}${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1000) return `${sym}${(value / 1000).toFixed(0)}k`;
+  return `${sym}${value.toFixed(0)}`;
 }
 
 function formatCompactCount(value: number): string {
@@ -1040,10 +1062,10 @@ function formatCompactCount(value: number): string {
   return `${Math.round(value)}`;
 }
 
-function formatValueShort(value: number, format: "currency" | "number" | "percent" | "ratio"): string {
+function formatValueShort(value: number, format: "currency" | "number" | "percent" | "ratio", sym = "$"): string {
   switch (format) {
     case "currency":
-      return value >= 1000 ? `$${(value / 1000).toFixed(0)}k` : `$${value.toFixed(1)}`;
+      return value >= 1000 ? `${sym}${(value / 1000).toFixed(0)}k` : `${sym}${value.toFixed(1)}`;
     case "percent":
       return `${value.toFixed(1)}%`;
     case "ratio":
