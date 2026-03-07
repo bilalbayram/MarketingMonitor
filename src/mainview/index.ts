@@ -118,6 +118,7 @@ const rpc = Electroview.defineRPC<MarketingMonitorRPC>({
 
 const electrobun = new Electrobun.Electroview({ rpc });
 const METACLI_INSTALL_COMMAND = "go install github.com/bilalbayram/metacli/cmd/meta@latest";
+const METACLI_SCHEMA_SYNC_COMMAND = "meta schema sync";
 
 // State
 let currentGroupId: string | null = null;
@@ -806,8 +807,12 @@ function showMetaCliSetup(): void {
           then Marketing Monitor can detect and reuse that binary on this Mac.
         </p>
         <div class="setup-command-block">
-          <div class="setup-command-label">Install or update metacli</div>
+          <div class="setup-command-label">Manual install or update</div>
           <code class="setup-command">${escapeHtml(METACLI_INSTALL_COMMAND)}</code>
+        </div>
+        <div class="setup-command-block">
+          <div class="setup-command-label">Manual schema sync</div>
+          <code class="setup-command">${escapeHtml(METACLI_SCHEMA_SYNC_COMMAND)}</code>
         </div>
         <div class="setup-meta">
           <div class="setup-meta-row">
@@ -825,7 +830,8 @@ function showMetaCliSetup(): void {
           <button class="btn btn-secondary" id="setup-open-settings">Open Settings</button>
         </div>
         <p class="form-help mt-sm">
-          Go must already be installed. If you already have <code>meta</code>, use Settings to point
+          The in-app installer runs both steps automatically. If you install manually, run both commands
+          before clicking <code>Recheck</code>. If you already have <code>meta</code>, use Settings to point
           Marketing Monitor at that binary directly.
         </p>
       </div>
@@ -1120,12 +1126,16 @@ async function showSettings() {
             <span>Installer command</span>
             <code>${escapeHtml(METACLI_INSTALL_COMMAND)}</code>
           </div>
+          <div class="settings-status-row">
+            <span>Schema sync command</span>
+            <code>${escapeHtml(METACLI_SCHEMA_SYNC_COMMAND)}</code>
+          </div>
         </div>
         <div class="form-actions mt-sm">
           <button class="btn btn-secondary" id="s-install-metacli">${installButtonLabel}</button>
           <button class="btn btn-secondary" id="s-recheck-metacli">Recheck</button>
         </div>
-        <div class="form-help">Marketing Monitor can install or update metacli with Go, then lock onto the resolved binary path.</div>
+        <div class="form-help">Marketing Monitor can install or update metacli with Go, sync schema packs, then lock onto the resolved binary path.</div>
       </div>
       <div class="settings-group mt-lg">
         <div class="settings-group-title">CLI Configuration</div>

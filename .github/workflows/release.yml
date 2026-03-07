@@ -70,7 +70,23 @@ jobs:
 
       - name: Build macOS release artifacts
         if: steps.version.outputs.should_release == 'true'
+        env:
+          ELECTROBUN_DEVELOPER_ID: ${{ secrets.ELECTROBUN_DEVELOPER_ID }}
+          ELECTROBUN_APPLEID: ${{ secrets.ELECTROBUN_APPLEID }}
+          ELECTROBUN_APPLEIDPASS: ${{ secrets.ELECTROBUN_APPLEIDPASS }}
+          ELECTROBUN_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
         run: bun run build:release
+
+      - name: Validate notarized DMG
+        if: steps.version.outputs.should_release == 'true'
+        shell: bash
+        run: |
+          DMG_PATH="$(find artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
+          if [ -z "$DMG_PATH" ]; then
+            echo "No DMG found in artifacts/"
+            exit 1
+          fi
+          xcrun stapler validate -v "$DMG_PATH"
 
       - name: Publish GitHub release
         if: steps.version.outputs.should_release == 'true'

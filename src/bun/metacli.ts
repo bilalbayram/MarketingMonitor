@@ -13,6 +13,7 @@ import { getSettings, saveSettings } from "./db";
 const runningProcesses = new Map<string, { proc: ReturnType<typeof Bun.spawn>; aborted: boolean }>();
 const DEFAULT_META_PATH = "meta";
 const METACLI_INSTALL_TARGET = "github.com/bilalbayram/metacli/cmd/meta@latest";
+const METACLI_SCHEMA_SYNC_ARGS = ["schema", "sync", "--remote-failure-policy", "pinned-local", "--output", "json"];
 
 function generateRequestId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
@@ -185,6 +186,36 @@ function buildArgv(request: CommandRequest, metaPath: string): string[] {
 function detectContractVersion(parsed: any): string | null {
   if (typeof parsed?.contract_version === "string") return parsed.contract_version;
   return null;
+}
+
+function parseStandardEnvelopeText(text: string): StandardEnvelope | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!detectContractVersion(parsed)) return null;
+    return parsed as StandardEnvelope;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeCommandOutput(stdoutText: string, stderrText: string): string {
+  const envelope = parseStandardEnvelopeText(stderrText) || parseStandardEnvelopeText(stdoutText);
+  const envelopeMessage = envelope?.error?.message?.trim();
+  if (envelopeMessage) return envelopeMessage;
+
+  for (const text of [stderrText, stdoutText]) {
+    const lastLine = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1);
+    if (lastLine) return lastLine;
+  }
+
+  return "Command failed with no output";
 }
 
 function parseEnvelopeLines(stdoutText: string): StandardEnvelope[] | null {
@@ -394,6 +425,46 @@ export async function getMetaCLIInfo(): Promise<MetaCLIInfo> {
   return { path: metaPath, available: false };
 }
 
+async function syncMetaSchemaPacks(metaPath: string): Promise<
+  | { success: true; source: string | null }
+  | { success: false; message: string }
+> {
+  try {
+    const proc = Bun.spawn([metaPath, ...METACLI_SCHEMA_SYNC_ARGS], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env },
+    });
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    await proc.exited;
+
+    if (proc.exitCode !== 0) {
+      return {
+        success: false,
+        message: summarizeCommandOutput(stdout, stderr),
+      };
+    }
+
+    const envelope = parseStandardEnvelopeText(stdout);
+    const source =
+      envelope?.success === true && envelope.data && typeof envelope.data === "object"
+        ? typeof envelope.data.source === "string"
+          ? envelope.data.source
+          : null
+        : null;
+
+    return { success: true, source };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err.message || "Failed to sync schema packs",
+    };
+  }
+}
+
 export async function installMetaCLI(): Promise<MetaCLIInstallResult> {
   const configuredPath = normalizeConfiguredPath(getSettings().metacli_path);
   const goBinaryCheck = await runLoginShell("command -v go >/dev/null 2>&1");
@@ -430,14 +501,32 @@ export async function installMetaCLI(): Promise<MetaCLIInstallResult> {
     };
   }
 
+  const schemaSync = await syncMetaSchemaPacks(cliInfo.path);
+  if (!schemaSync.success) {
+    return {
+      success: false,
+      available: true,
+      path: cliInfo.path,
+      version: cliInfo.version,
+      message: cliInfo.version
+        ? `metacli ${cliInfo.version} is installed at ${cliInfo.path}, but schema sync failed: ${schemaSync.message}`
+        : `metacli is installed at ${cliInfo.path}, but schema sync failed: ${schemaSync.message}`,
+    };
+  }
+
+  const schemaStatusMessage =
+    schemaSync.source === "pinned_local"
+      ? "Using existing local schema packs."
+      : "Schema packs synced.";
+
   return {
     success: true,
     available: true,
     path: cliInfo.path,
     version: cliInfo.version,
     message: cliInfo.version
-      ? `metacli ${cliInfo.version} is ready at ${cliInfo.path}.`
-      : `metacli is ready at ${cliInfo.path}.`,
+      ? `metacli ${cliInfo.version} is ready at ${cliInfo.path}. ${schemaStatusMessage}`
+      : `metacli is ready at ${cliInfo.path}. ${schemaStatusMessage}`,
   };
 }
 

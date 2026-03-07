@@ -6,10 +6,12 @@ Native desktop GUI for [metacli](https://github.com/bilalbayram/metacli), built 
 
 - macOS release target only for now
 - `metacli` is required for the app to do anything useful
-- the app can install or update `metacli` for the user with:
+- the app can install or update `metacli` for the user and then sync schema packs automatically
+- if you are doing it manually, run:
 
 ```bash
 go install github.com/bilalbayram/metacli/cmd/meta@latest
+meta schema sync
 ```
 
 ## Features
@@ -45,7 +47,7 @@ bun run dev
 On first launch, Marketing Monitor will stop at setup until `metacli` is available. You can:
 
 1. Click `Install / Update metacli` inside the app, or
-2. Run `go install github.com/bilalbayram/metacli/cmd/meta@latest` yourself and hit `Recheck`, or
+2. Run `go install github.com/bilalbayram/metacli/cmd/meta@latest` and `meta schema sync` yourself, then hit `Recheck`, or
 3. Open Settings and set an explicit path to an existing `meta` binary
 
 ## Release Workflow
@@ -64,6 +66,13 @@ Current release assets come from `artifacts/` and include:
 - macOS `.dmg`
 - compressed `.app.tar.zst`
 - Electrobun `update.json`
+
+Stable GitHub releases must be signed and notarized or macOS Gatekeeper will flag the downloaded app as damaged. The release workflow expects these GitHub Actions secrets:
+
+- `ELECTROBUN_DEVELOPER_ID`
+- `ELECTROBUN_APPLEID`
+- `ELECTROBUN_APPLEIDPASS`
+- `ELECTROBUN_TEAMID`
 
 For a local preflight before pushing:
 

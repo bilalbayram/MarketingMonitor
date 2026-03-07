@@ -1,6 +1,8 @@
 import type { ElectrobunConfig } from "electrobun";
 import packageJson from "./package.json" with { type: "json" };
 
+const isStableBuild = process.argv.some((arg) => arg === "--env=stable" || arg.startsWith("--env=stable"));
+
 export default {
 	app: {
 		name: "marketing-monitor",
@@ -23,6 +25,8 @@ export default {
 		},
 		mac: {
 			icons: "icon.iconset",
+			codesign: isStableBuild,
+			notarize: isStableBuild,
 			bundleCEF: false,
 		},
 		linux: {
@@ -31,5 +35,8 @@ export default {
 		win: {
 			bundleCEF: false,
 		},
+	},
+	scripts: {
+		preBuild: "scripts/electrobun-prebuild.ts",
 	},
 } satisfies ElectrobunConfig;
