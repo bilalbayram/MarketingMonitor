@@ -186,6 +186,7 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
     baseUrl,
     modelId,
     model: provider.chatModel(modelId),
+    isCodex: false,
   };
 }
 
@@ -218,6 +219,7 @@ function resolveCodexModel(
     baseUrl: DEFAULT_BASE_URL,
     modelId,
     model: provider.responses(modelId),
+    isCodex: true,
   };
 }
 

@@ -224,7 +224,7 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
 
   try {
     const conversation = requireConversation(turn.conversationId);
-    const { model } = resolveAIModel(conversation);
+    const { model, isCodex } = resolveAIModel(conversation);
 
     const toolContext: AIToolExecutionContext = {
       profileName: turn.profileName,
@@ -264,6 +264,15 @@ async function runTurn(turn: ActiveTurn): Promise<void> {
       stopWhen: stepCountIs(8),
       abortSignal: turn.abortController.signal,
       temperature: 0.2,
+      // Codex Responses API requires instructions via providerOptions
+      ...(isCodex && {
+        providerOptions: {
+          openai: {
+            instructions: systemPrompt,
+            store: false,
+          },
+        },
+      }),
       experimental_onStepStart: () => {
         emitEvent({
           type: "stepStarted",
