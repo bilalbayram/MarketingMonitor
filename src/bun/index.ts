@@ -222,7 +222,15 @@ type MarketingMonitorRPC = {
       aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
-      aiListModels: { params: { authType: "api_key" | "oauth" }; response: ModelInfo[] };
+      aiListModels: {
+        params: {
+          authType: "api_key" | "oauth";
+          providerName?: string;
+          baseUrl?: string;
+          apiKey?: string;
+        };
+        response: ModelInfo[];
+      };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
     };
     messages: {};
@@ -385,7 +393,7 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       },
 
       aiStartOAuth: async () => startOAuthFlow(),
-      aiListModels: async ({ authType }) => fetchAvailableModels(authType),
+      aiListModels: async (params) => fetchAvailableModels(params),
       aiSaveOAuthModel: ({ model }) => saveOAuthModelChoice(model),
     },
     messages: {},

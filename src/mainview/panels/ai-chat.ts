@@ -48,7 +48,12 @@ type AIChatRPC = {
     }) => Promise<AIAuthInfo>;
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
     aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
-    aiListModels: (params: { authType: "api_key" | "oauth" }) => Promise<Array<{ id: string; name: string; provider: string }>>;
+    aiListModels: (params: {
+      authType: "api_key" | "oauth";
+      providerName?: string;
+      baseUrl?: string;
+      apiKey?: string;
+    }) => Promise<Array<{ id: string; name: string; provider: string }>>;
     aiSaveOAuthModel: (params: { model: string }) => Promise<AIAuthInfo>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
@@ -169,6 +174,8 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   let refs: DOMRefs | null = null;
   let conversationDropdown: Dropdown | null = null;
   let modelDropdown: Dropdown | null = null;
+  let modelFetchTimer: number | null = null;
+  let latestModelFetchRequestId = 0;
   /** Track rendered message IDs to know what to append vs update */
   let renderedMessageIds = new Set<string>();
   let shouldAutoScroll = true;
@@ -574,7 +581,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
 
     const opts = buildModelDropdownOptions(authDraft.model);
     modelDropdown = new Dropdown(anchor, {
-      placeholder: getModelDropdownPlaceholder(authDraft.model),
+      placeholder: getModelDropdownPlaceholder(authDraft.model, getAIChatState().authInfo, authDraft),
       searchable: opts.length > 5,
       onSelect: (value) => {
         if (value !== null) {
@@ -614,6 +621,13 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     if (target.name === "providerName") authDraft.providerName = target.value;
     if (target.name === "baseUrl") authDraft.baseUrl = target.value;
     if (target.name === "apiKey") authDraft.apiKey = target.value;
+
+    if (
+      getAIChatState().configOpen &&
+      (target.name === "providerName" || target.name === "baseUrl" || target.name === "apiKey")
+    ) {
+      scheduleModelFetch();
+    }
   });
 
   // ── Subscribe ──────────────────────────────────────────
@@ -875,6 +889,22 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   }
 
   async function fetchModels(): Promise<void> {
+    const requestId = ++latestModelFetchRequestId;
+    const authInfo = getAIChatState().authInfo;
+    const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
+    const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
+    const hasStoredApiKey = Boolean(authInfo?.hasApiKey);
+
+    if (authType === "api_key" && !hasDraftApiKey && !hasStoredApiKey) {
+      cachedModelOptions = [];
+      modelOptionsStatus = "idle";
+      if (refs && getAIChatState().configOpen) {
+        refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
+        mountModelDropdown();
+      }
+      return;
+    }
+
     modelOptionsStatus = "loading";
     if (refs && getAIChatState().configOpen) {
       refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
@@ -882,11 +912,17 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
 
     try {
-      const authInfo = getAIChatState().authInfo;
-      const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
-      cachedModelOptions = await options.rpc.request.aiListModels({ authType });
+      const models = await options.rpc.request.aiListModels({
+        authType,
+        providerName: authType === "api_key" ? authDraft.providerName.trim() || undefined : undefined,
+        baseUrl: authType === "api_key" ? authDraft.baseUrl.trim() : undefined,
+        apiKey: authType === "api_key" ? authDraft.apiKey.trim() || undefined : undefined,
+      });
+      if (requestId !== latestModelFetchRequestId) return;
+      cachedModelOptions = models;
       modelOptionsStatus = "loaded";
     } catch {
+      if (requestId !== latestModelFetchRequestId) return;
       cachedModelOptions = [];
       modelOptionsStatus = "failed";
     }
@@ -895,6 +931,20 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
       mountModelDropdown();
     }
+  }
+
+  function scheduleModelFetch(): void {
+    const authInfo = getAIChatState().authInfo;
+    if (authInfo?.authType === "oauth") return;
+
+    if (modelFetchTimer !== null) {
+      window.clearTimeout(modelFetchTimer);
+    }
+
+    modelFetchTimer = window.setTimeout(() => {
+      modelFetchTimer = null;
+      void fetchModels();
+    }, 400);
   }
 
   async function sendMessage(): Promise<void> {
@@ -1133,7 +1183,18 @@ function buildModelDropdownOptions(currentModel: string): DropdownOption[] {
   return [];
 }
 
-function getModelDropdownPlaceholder(currentModel: string): string {
+function getModelDropdownPlaceholder(
+  currentModel: string,
+  authInfo: AIAuthInfo | null,
+  authDraft: AuthDraft
+): string {
+  const requiresApiKey = authInfo?.authType !== "oauth";
+  const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
+
+  if (requiresApiKey && !authInfo?.hasApiKey && !hasDraftApiKey && !currentModel) {
+    return "Enter API key to load models";
+  }
+
   if (modelOptionsStatus === "loading" && !currentModel) {
     return "Loading models...";
   }

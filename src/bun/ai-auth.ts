@@ -23,17 +23,20 @@ const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_REDIRECT_PORT}/auth/callbac
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
 const OAUTH_DUMMY_KEY = "codex-oauth-placeholder";
 
-// ── Models.dev for dynamic model fetching ────────────────
-
-const MODELS_DEV_URL = "https://models.dev/api.json";
-
 export type ModelInfo = {
   id: string;
   name: string;
   provider: string;
 };
 
-let cachedModels: { models: ModelInfo[]; fetchedAt: number } | null = null;
+type FetchAvailableModelsParams = {
+  authType: "api_key" | "oauth";
+  providerName?: string;
+  baseUrl?: string;
+  apiKey?: string;
+};
+
+const cachedModelsByProvider = new Map<string, { models: ModelInfo[]; fetchedAt: number }>();
 const MODEL_CACHE_TTL = 60 * 60_000; // 1 hour
 
 // Known Codex-compatible models (same as OpenCode's allowlist)
@@ -49,45 +52,81 @@ const CODEX_MODELS: ModelInfo[] = [
 
 const DEFAULT_CODEX_MODEL = "gpt-5.3-codex";
 
-export async function fetchAvailableModels(authType: "api_key" | "oauth"): Promise<ModelInfo[]> {
-  if (authType === "oauth") {
+export async function fetchAvailableModels(params: FetchAvailableModelsParams): Promise<ModelInfo[]> {
+  if (params.authType === "oauth") {
     return CODEX_MODELS;
   }
 
-  // For API key users, fetch from models.dev
+  const authInfo = getStoredAIAuthInfo();
+  const providerName = params.providerName?.trim() || authInfo?.providerName || DEFAULT_PROVIDER_NAME;
+  const baseUrl = normalizeBaseUrl(params.baseUrl || authInfo?.baseUrl || DEFAULT_BASE_URL);
+  const apiKey = params.apiKey?.trim() || getStoredAIApiKey() || "";
+  if (!apiKey) {
+    return [];
+  }
+
+  const cacheKey = `${normalizeProviderName(providerName)}|${baseUrl}`;
+  const cachedModels = cachedModelsByProvider.get(cacheKey);
   if (cachedModels && Date.now() - cachedModels.fetchedAt < MODEL_CACHE_TTL) {
     return cachedModels.models;
   }
 
   try {
-    const response = await fetch(MODELS_DEV_URL);
-    if (!response.ok) return cachedModels?.models ?? [];
+    const response = await fetchWithTimeout(`${baseUrl}/models`, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+    });
 
-    const data = await response.json() as Record<string, {
-      models?: Record<string, {
-        id?: string;
-        name?: string;
-        status?: string;
-      }>;
-    }>;
-
-    const models: ModelInfo[] = [];
-    for (const [providerKey, providerData] of Object.entries(data)) {
-      if (!providerData?.models) continue;
-      for (const [modelId, modelData] of Object.entries(providerData.models)) {
-        if (modelData?.status === "deprecated") continue;
-        models.push({
-          id: modelData?.id ?? modelId,
-          name: modelData?.name ?? modelId,
-          provider: providerKey,
-        });
+    if (!response.ok) {
+      if (cachedModels?.models.length) {
+        return cachedModels.models;
       }
+      throw new Error(`Failed to load models (${response.status}).`);
     }
 
-    cachedModels = { models, fetchedAt: Date.now() };
+    const payload = await response.json() as {
+      data?: Array<{ id?: string; name?: string; owned_by?: string } | string>;
+      models?: Array<{ id?: string; name?: string; owned_by?: string } | string>;
+    };
+
+    const entries = Array.isArray(payload.data)
+      ? payload.data
+      : Array.isArray(payload.models)
+        ? payload.models
+        : [];
+
+    const models = entries
+      .map((entry) => {
+        if (typeof entry === "string") {
+          return {
+            id: entry,
+            name: entry,
+            provider: providerName,
+          } satisfies ModelInfo;
+        }
+
+        if (!entry?.id) {
+          return null;
+        }
+
+        return {
+          id: entry.id,
+          name: entry.name || entry.id,
+          provider: entry.owned_by || providerName,
+        } satisfies ModelInfo;
+      })
+      .filter((model): model is ModelInfo => Boolean(model))
+      .sort((left, right) => left.name.localeCompare(right.name));
+
+    cachedModelsByProvider.set(cacheKey, { models, fetchedAt: Date.now() });
     return models;
-  } catch {
-    return cachedModels?.models ?? [];
+  } catch (error) {
+    if (cachedModels?.models.length) {
+      return cachedModels.models;
+    }
+    throw error;
   }
 }
 
@@ -106,6 +145,20 @@ function normalizeProviderName(providerName: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return slug || "openai-compatible";
+}
+
+async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 export function getAIAuthInfo(): AIAuthInfo {

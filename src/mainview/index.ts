@@ -95,7 +95,15 @@ type MarketingMonitorRPC = {
       aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
-      aiListModels: { params: { authType: "api_key" | "oauth" }; response: Array<{ id: string; name: string; provider: string }> };
+      aiListModels: {
+        params: {
+          authType: "api_key" | "oauth";
+          providerName?: string;
+          baseUrl?: string;
+          apiKey?: string;
+        };
+        response: Array<{ id: string; name: string; provider: string }>;
+      };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
     };
     messages: {};
