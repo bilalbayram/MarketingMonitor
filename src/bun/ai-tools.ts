@@ -120,6 +120,11 @@ export async function runToolRequest(
   return { toolName, classification, summary, payload, errorMessage, rawResult };
 }
 
+/** Extract the standard tool result shape returned to the AI model. */
+function toolResult(result: AIToolExecutionResult) {
+  return toolResult(result);
+}
+
 // ── Classification lookup ────────────────────────────────
 
 const toolClassifications: Record<string, AIToolClassification> = {
@@ -252,7 +257,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.effectiveStatus ? { "effective-status": input.effectiveStatus } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -278,7 +283,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -306,7 +311,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -334,7 +339,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -358,7 +363,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -380,7 +385,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : { "page-size": 100, "follow-next": true }),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -391,7 +396,7 @@ export function buildAITools(context: AIToolExecutionContext) {
         const result = await runToolRequest("list_profiles", "read", buildRequest({
           commandPath: ["auth", "list"],
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -418,7 +423,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.followNext ? { "follow-next": true } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -433,7 +438,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "campaign-id": input.campaignId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -446,7 +451,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "campaign-id": input.campaignId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -472,7 +477,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.confirmBudgetChange ? { "confirm-budget-change": true } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -496,7 +501,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.confirmBudgetChange ? { "confirm-budget-change": true } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -509,7 +514,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "ad-id": input.adId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -522,7 +527,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "ad-id": input.adId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -542,7 +547,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             json: JSON.stringify(input.json),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -564,7 +569,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             json: JSON.stringify(input.json),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -583,7 +588,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             params: input.params,
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -596,7 +601,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "adset-id": input.adsetId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -609,7 +614,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "adset-id": input.adsetId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -622,7 +627,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "campaign-id": input.campaignId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -641,7 +646,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.fields ? { fields: input.fields } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -661,7 +666,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             json: JSON.stringify(input.json),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -680,7 +685,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             params: input.params,
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -693,7 +698,7 @@ export function buildAITools(context: AIToolExecutionContext) {
           profileName: context.profileName,
           flags: { "audience-id": input.audienceId },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -713,7 +718,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             json: JSON.stringify(input.json),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -734,7 +739,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.caption ? { caption: input.caption } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -755,7 +760,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.caption ? { caption: input.caption } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -778,7 +783,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -799,7 +804,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             message: input.message,
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -818,7 +823,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.limit ? { limit: input.limit } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -837,7 +842,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             message: input.message,
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
 
@@ -858,7 +863,7 @@ export function buildAITools(context: AIToolExecutionContext) {
             ...(input.locale ? { locale: input.locale } : {}),
           },
         }));
-        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+        return toolResult(result);
       },
     }),
   };
