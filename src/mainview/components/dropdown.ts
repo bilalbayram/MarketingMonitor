@@ -3,6 +3,7 @@
 // with keyboard navigation and ARIA support.
 
 import { iconChevronDown, iconSearch } from "../lib/icons";
+import { escapeHtml } from "../lib/escape-html";
 
 export type DropdownOption = {
   value: string;
@@ -276,10 +277,3 @@ export class Dropdown {
   }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}

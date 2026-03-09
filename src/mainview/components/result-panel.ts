@@ -1,4 +1,5 @@
 import type { CommandResult, StandardEnvelope } from "../../shared/types";
+import { escapeHtml as esc } from "../lib/escape-html";
 import { isStandardEnvelope, isOpsEnvelope, isSmokeEnvelope, getData } from "./result-normalizers";
 import { renderDataTable } from "./data-table";
 
@@ -179,8 +180,3 @@ function syntaxHighlight(json: string): string {
   );
 }
 
-function esc(str: string): string {
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML;
-}

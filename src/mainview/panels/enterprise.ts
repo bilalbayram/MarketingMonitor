@@ -2,6 +2,7 @@ import type { CommandRequest, CommandResult, CommandRoute } from "../../shared/t
 import { getRoutesForGroup } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -28,31 +29,7 @@ export function renderEnterprisePanel(
 
   let activeTab: string = "enterprise.context";
 
-  // Build shell
-  container.innerHTML = "";
-
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Enterprise";
-  panel.appendChild(title);
-
-  // Tabs
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  // Content area (form)
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  // Result area
-  const resultArea = document.createElement("div");
-  panel.appendChild(resultArea);
-
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Enterprise");
 
   // ── Tab rendering ────────────────────────────────────
 

@@ -1,5 +1,6 @@
 import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderResult } from "../components/result-panel";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -20,31 +21,7 @@ export function renderSchemaPanel(
 ): void {
   let activeTab: TabId = "schema.list";
 
-  // Build shell
-  container.innerHTML = "";
-
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Schema";
-  panel.appendChild(title);
-
-  // Tabs
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  // Content area
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  // Result area
-  const resultArea = document.createElement("div");
-  panel.appendChild(resultArea);
-
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Schema");
 
   // ── Tab rendering ──────────────────────────────────────
 

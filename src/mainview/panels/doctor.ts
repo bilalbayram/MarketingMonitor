@@ -1,6 +1,7 @@
 import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderResult } from "../components/result-panel";
 import { getData } from "../components/result-normalizers";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -70,31 +71,7 @@ export function renderDoctorPanel(
 ): void {
   let activeTab: TabId = "run";
 
-  // Build shell
-  container.innerHTML = "";
-
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Doctor";
-  panel.appendChild(title);
-
-  // Tabs
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  // Content area (form inputs)
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  // Result area
-  const resultArea = document.createElement("div");
-  panel.appendChild(resultArea);
-
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Doctor");
 
   // ── Tab rendering ────────────────────────────────────
 

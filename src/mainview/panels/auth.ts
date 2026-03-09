@@ -3,6 +3,7 @@ import { getRoutesForGroup } from "../../shared/commands";
 import { renderCommandForm } from "../components/command-form";
 import { renderResult } from "../components/result-panel";
 import { parseAuthProfiles, type AuthProfileSummary } from "../lib/profile-utils";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -60,31 +61,7 @@ export function renderAuthPanel(
 
   let activeTab = "auth.list";
 
-  // Build shell
-  container.innerHTML = "";
-
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Auth";
-  panel.appendChild(title);
-
-  // Tabs
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  // Content area (form or cards)
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  // Result area
-  const resultArea = document.createElement("div");
-  panel.appendChild(resultArea);
-
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Auth");
 
   // ── Tab rendering ────────────────────────────────────
 
