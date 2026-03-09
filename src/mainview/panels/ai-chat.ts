@@ -1,3 +1,4 @@
+import { escapeHtml } from "../lib/escape-html";
 import {
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_OPENAI_PROVIDER_NAME,
@@ -1807,15 +1808,6 @@ function formatRelativeTime(value: string): string {
 
   const deltaDays = Math.round(deltaHours / 24);
   return `${deltaDays}d`;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 function getErrorMessage(error: unknown): string {

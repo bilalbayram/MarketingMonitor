@@ -1,4 +1,5 @@
 import Electrobun, { Electroview } from "electrobun/view";
+import { escapeHtml, escapeHtmlAttribute } from "./lib/escape-html";
 import type {
   AIAuthInfo,
   AIChatCreateConversationParams,
@@ -991,16 +992,6 @@ function renderGroupPanel(group: NavGroup, routes: CommandRoute[]) {
   panel.appendChild(resultContainer);
 
   mainBody.appendChild(panel);
-}
-
-function escapeHtml(value: string): string {
-  const div = document.createElement("div");
-  div.textContent = value;
-  return div.innerHTML;
-}
-
-function escapeHtmlAttribute(value: string): string {
-  return escapeHtml(value).replace(/"/g, "&quot;");
 }
 
 // ── Command Execution ────────────────────────────────────
