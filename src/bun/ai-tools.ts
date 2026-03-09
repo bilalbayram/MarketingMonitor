@@ -150,6 +150,11 @@ const toolClassifications: Record<string, AIToolClassification> = {
   create_creative: "mutation",
   ig_publish_feed: "mutation",
   ig_publish_reel: "mutation",
+  ig_list_conversations: "read",
+  ig_reply_conversation: "mutation",
+  msgr_list_conversations: "read",
+  msgr_reply_conversation: "mutation",
+  msgr_set_auto_reply: "mutation",
 };
 
 export function getToolClassification(toolName: string): AIToolClassification {
@@ -205,6 +210,11 @@ export function summarizeAIToolArgs(
     case "create_creative": return `Create creative in account ${acctLabel}`;
     case "ig_publish_feed": return `Publish Instagram feed post`;
     case "ig_publish_reel": return `Publish Instagram reel`;
+    case "ig_list_conversations": return "List Instagram DM conversations";
+    case "ig_reply_conversation": return `Reply to IG DM recipient ${input?.recipientId || ""}`;
+    case "msgr_list_conversations": return "List Messenger conversations";
+    case "msgr_reply_conversation": return `Reply to Messenger recipient ${input?.recipientId || ""}`;
+    case "msgr_set_auto_reply": return "Set Messenger auto-reply greeting";
     default: return `${toolName}`;
   }
 }
@@ -743,6 +753,109 @@ export function buildAITools(context: AIToolExecutionContext) {
             "ig-user-id": input.igUserId,
             "video-url": input.videoUrl,
             ...(input.caption ? { caption: input.caption } : {}),
+          },
+        }));
+        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+      },
+    }),
+
+    // ── IG & Messenger Conversation tools ────────────────────
+
+    ig_list_conversations: tool({
+      description: "List Instagram DM conversations for an IG user. Optionally filter by platform (ig or messenger).",
+      inputSchema: z.object({
+        igUserId: idSchema.describe("Instagram user ID"),
+        platform: z.enum(["ig", "messenger"]).optional(),
+        limit: limitSchema,
+      }),
+      execute: async (input) => {
+        const result = await runToolRequest("ig_list_conversations", "read", buildRequest({
+          commandPath: ["ig", "conversations", "list"],
+          profileName: context.profileName,
+          flags: {
+            "ig-user-id": input.igUserId,
+            ...(input.platform ? { platform: input.platform } : {}),
+            ...(input.limit ? { limit: input.limit } : {}),
+          },
+        }));
+        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+      },
+    }),
+
+    ig_reply_conversation: tool({
+      description: "Reply to an Instagram DM conversation. Requires IG user id, recipient id, and message text.",
+      inputSchema: z.object({
+        igUserId: idSchema.describe("Instagram user ID"),
+        recipientId: idSchema.describe("Recipient user ID"),
+        message: z.string().trim().min(1).describe("Message text to send"),
+      }),
+      execute: async (input) => {
+        const result = await runToolRequest("ig_reply_conversation", "mutation", buildRequest({
+          commandPath: ["ig", "conversations", "reply"],
+          profileName: context.profileName,
+          flags: {
+            "ig-user-id": input.igUserId,
+            "recipient-id": input.recipientId,
+            message: input.message,
+          },
+        }));
+        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+      },
+    }),
+
+    msgr_list_conversations: tool({
+      description: "List Messenger conversations for a Facebook page.",
+      inputSchema: z.object({
+        pageId: idSchema.describe("Facebook Page ID"),
+        limit: limitSchema,
+      }),
+      execute: async (input) => {
+        const result = await runToolRequest("msgr_list_conversations", "read", buildRequest({
+          commandPath: ["msgr", "conversations", "list"],
+          profileName: context.profileName,
+          flags: {
+            "page-id": input.pageId,
+            ...(input.limit ? { limit: input.limit } : {}),
+          },
+        }));
+        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+      },
+    }),
+
+    msgr_reply_conversation: tool({
+      description: "Reply to a Messenger conversation. Requires recipient id and message text.",
+      inputSchema: z.object({
+        recipientId: idSchema.describe("Recipient user ID"),
+        message: z.string().trim().min(1).describe("Message text to send"),
+      }),
+      execute: async (input) => {
+        const result = await runToolRequest("msgr_reply_conversation", "mutation", buildRequest({
+          commandPath: ["msgr", "conversations", "reply"],
+          profileName: context.profileName,
+          flags: {
+            "recipient-id": input.recipientId,
+            message: input.message,
+          },
+        }));
+        return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
+      },
+    }),
+
+    msgr_set_auto_reply: tool({
+      description: "Set Messenger auto-reply greeting text for a Facebook page.",
+      inputSchema: z.object({
+        pageId: idSchema.describe("Facebook Page ID"),
+        message: z.string().trim().min(1).describe("Greeting message text"),
+        locale: optionalString.describe("Locale code, e.g. en_US"),
+      }),
+      execute: async (input) => {
+        const result = await runToolRequest("msgr_set_auto_reply", "mutation", buildRequest({
+          commandPath: ["msgr", "auto-reply", "set"],
+          profileName: context.profileName,
+          flags: {
+            "page-id": input.pageId,
+            message: input.message,
+            ...(input.locale ? { locale: input.locale } : {}),
           },
         }));
         return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };

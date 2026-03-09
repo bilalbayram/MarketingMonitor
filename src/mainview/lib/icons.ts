@@ -146,6 +146,10 @@ export function iconCalendar(size = 20): string {
   return svg(size, `<path d="M18 2V4M6 2V4"/><path d="M2.5 12.2432C2.5 7.88594 2.5 5.70728 3.75212 4.35364C5.00424 3 7.01949 3 11.05 3H12.95C16.9805 3 18.9958 3 20.2479 4.35364C21.5 5.70728 21.5 7.88594 21.5 12.2432V12.7568C21.5 17.1141 21.5 19.2927 20.2479 20.6464C18.9958 22 16.9805 22 12.95 22H11.05C7.01949 22 5.00424 22 3.75212 20.6464C2.5 19.2927 2.5 17.1141 2.5 12.7568V12.2432Z"/><path d="M3 8H21"/>`);
 }
 
+export function iconInbox(size = 20): string {
+  return svg(size, `<path d="M2 12C2 7.28595 2 4.92893 3.46447 3.46447C4.92893 2 7.28595 2 12 2C16.714 2 19.0711 2 20.5355 3.46447C22 4.92893 22 7.28595 22 12C22 16.714 22 19.0711 20.5355 20.5355C19.0711 22 16.714 22 12 22C7.28595 22 4.92893 22 3.46447 20.5355C2 19.0711 2 16.714 2 12Z"/><path d="M2 14H6.16146C6.68934 14 7.1708 14.3191 7.37519 14.8085L7.87519 16.0036C8.07957 16.493 8.56104 16.8121 9.08891 16.8121H14.9111C15.439 16.8121 15.9204 16.493 16.1248 16.0036L16.6248 14.8085C16.8292 14.3191 17.3107 14 17.8385 14H22"/>`);
+}
+
 // ── Nav Group Lookup Map ─────────────────────────────────
 
 export const NAV_ICONS: Record<string, (size?: number) => string> = {
@@ -159,6 +163,7 @@ export const NAV_ICONS: Record<string, (size?: number) => string> = {
   Audiences: iconUserGroup,
   Catalogs: iconShoppingBag,
   Instagram: iconCamera,
+  Inbox: iconInbox,
   Insights: iconAnalytics,
   Schema: iconDatabase,
   Ops: iconSettings,

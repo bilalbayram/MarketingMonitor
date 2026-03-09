@@ -36,6 +36,7 @@ const READ_ONLY_GROUP_IDS = new Set([
   "creatives",
   "audiences",
   "instagram",
+  "inbox",
   "insights",
 ]);
 

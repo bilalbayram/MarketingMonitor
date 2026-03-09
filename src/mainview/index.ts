@@ -51,6 +51,7 @@ import { renderAdsPanel } from "./panels/ads";
 import { renderCreativesPanel } from "./panels/creatives";
 import { renderAudiencesPanel } from "./panels/audiences";
 import { renderInstagramPanel } from "./panels/instagram";
+import { renderInboxPanel } from "./panels/inbox";
 import { renderCatalogsPanel } from "./panels/catalogs";
 import { renderOpsPanel } from "./panels/ops";
 import { renderSmokePanel } from "./panels/smoke";
@@ -749,6 +750,7 @@ const SPECIALIZED_PANELS: Record<string, SpecializedPanelRenderer> = {
   creatives: (c) => renderCreativesPanel(c, panelExecute),
   audiences: (c) => renderAudiencesPanel(c, panelExecute),
   instagram: (c) => renderInstagramPanel(c, panelExecute, resolveMediaAsset),
+  inbox: (c) => renderInboxPanel(c, panelExecute),
   catalogs: (c) => renderCatalogsPanel(c, panelExecute),
   ops: (c) => renderOpsPanel(c, panelExecute),
   smoke: (c) => renderSmokePanel(c, panelExecute),
