@@ -869,12 +869,13 @@ const ICONS: Record<string, string> = Object.fromEntries(
 // Build nav groups from routes
 const groupOrder = [
   "Auth", "API", "Campaign Explorer", "Campaigns", "Ad Sets", "Ads", "Creatives", "Audiences",
-  "Catalogs", "Instagram", "Insights", "Schema", "Ops", "Smoke",
+  "Catalogs", "Instagram", "Inbox", "Insights", "Schema", "Ops", "Smoke",
   "Enterprise", "Diagnostics", "Plugins", "Changelog", "Lint",
 ];
 
 const EXTRA_NAV_GROUPS: Record<string, string[]> = {
   "Campaign Explorer": ["campaign-explorer.view"],
+  "Inbox": ["inbox.view"],
 };
 
 export const NAV_GROUPS: NavGroup[] = groupOrder.map((label) => {
