@@ -1,11 +1,27 @@
-import type {
+import {
+  DEFAULT_OPENAI_BASE_URL,
+  DEFAULT_OPENAI_PROVIDER_NAME,
+  getAIAuthPresetLabel,
+  getDefaultAIAuthApiKeyMode,
+  getAIConversationAuthCompatibility,
+  inferAIAuthProviderPreset,
+  mergeAIAuthDiscoveredModels,
+  requiresAIAuthApiKeyInput,
+  resolveAIAuthModelEntryMode,
+  resolveAIAuthProviderDefaults,
+  validateAIAuthSetup,
   AIAuthInfo,
+  AIAuthFieldErrors,
+  AIAuthApiKeyMode,
+  AIAuthModelEntryMode,
+  AIAuthProviderPresetId,
   AIChatEvent,
   AIChatMessage,
   AIConversation,
   AIConversationWithMessages,
+  AIModelInfo,
+  AIVerifyApiKeyConfigResult,
 } from "../../shared/types";
-import { getAIConversationAuthCompatibility } from "../../shared/types";
 import {
   appendAIChatAssistantDelta,
   appendAIChatMessage,
@@ -47,6 +63,11 @@ type AIChatRPC = {
       model: string;
       apiKey: string;
     }) => Promise<AIAuthInfo>;
+    aiVerifyApiKeyConfig: (params: {
+      providerName?: string;
+      baseUrl: string;
+      apiKey?: string;
+    }) => Promise<AIVerifyApiKeyConfigResult>;
     aiClearAuth: (params: {}) => Promise<{ success: boolean }>;
     aiStartOAuth: (params: {}) => Promise<{ success: boolean; error?: string }>;
     aiListModels: (params: {
@@ -54,7 +75,7 @@ type AIChatRPC = {
       providerName?: string;
       baseUrl?: string;
       apiKey?: string;
-    }) => Promise<Array<{ id: string; name: string; provider: string }>>;
+    }) => Promise<AIModelInfo[]>;
     aiSaveOAuthModel: (params: { model: string }) => Promise<AIAuthInfo>;
     aiChatListConversations: (params: {}) => Promise<AIConversation[]>;
     aiChatGetConversation: (params: { conversationId: string }) => Promise<AIConversationWithMessages | null>;
@@ -124,17 +145,21 @@ type AIChatDrawerHandle = {
 };
 
 type AuthDraft = {
+  presetId: AIAuthProviderPresetId;
   providerName: string;
   baseUrl: string;
   model: string;
   apiKey: string;
+  apiKeyMode: AIAuthApiKeyMode;
 };
 
 const EMPTY_AUTH_DRAFT: AuthDraft = {
-  providerName: "OpenAI-compatible",
-  baseUrl: "https://api.openai.com/v1",
+  presetId: "openai",
+  providerName: DEFAULT_OPENAI_PROVIDER_NAME,
+  baseUrl: DEFAULT_OPENAI_BASE_URL,
   model: "",
   apiKey: "",
+  apiKeyMode: "replace",
 };
 
 const SUGGESTION_CHIPS = [
@@ -143,9 +168,16 @@ const SUGGESTION_CHIPS = [
   "List top-performing ads",
 ];
 
-type ModelOption = { id: string; name: string; provider: string };
-let cachedModelOptions: ModelOption[] = [];
-let modelOptionsStatus: "idle" | "loading" | "loaded" | "failed" = "idle";
+type OAuthModelOptionsStatus = "idle" | "loading" | "loaded" | "failed";
+type AuthFeedbackMode = "none" | "verify" | "save";
+type ApiKeyVerificationState = {
+  status: "idle" | "verifying" | "success" | "error";
+  message: string;
+  models: AIModelInfo[];
+};
+
+let oauthModelOptions: AIModelInfo[] = [];
+let oauthModelOptionsStatus: OAuthModelOptionsStatus = "idle";
 
 /** Cached DOM references — populated once in mount() */
 type DOMRefs = {
@@ -166,6 +198,14 @@ type DOMRefs = {
   buttonsEl: HTMLDivElement;
 };
 
+function createEmptyApiKeyVerificationState(): ApiKeyVerificationState {
+  return {
+    status: "idle",
+    message: "",
+    models: [],
+  };
+}
+
 export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHandle {
   const drawer = document.getElementById("ai-chat-drawer")!;
   if (!drawer) {
@@ -180,21 +220,30 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   let refs: DOMRefs | null = null;
   let conversationDropdown: Dropdown | null = null;
   let modelDropdown: Dropdown | null = null;
-  let modelFetchTimer: number | null = null;
   let latestModelFetchRequestId = 0;
+  let apiKeyVerification = createEmptyApiKeyVerificationState();
+  let authFeedbackMode: AuthFeedbackMode = "none";
   /** Track rendered message IDs to know what to append vs update */
   let renderedMessageIds = new Set<string>();
   let shouldAutoScroll = true;
 
   const syncAuthDraft = (authInfo: AIAuthInfo | null) => {
+    const presetId = inferAIAuthProviderPreset(authInfo);
+    const defaults = resolveAIAuthProviderDefaults(presetId, authInfo ?? {});
+
     authDraft = authInfo
       ? {
-          providerName: authInfo.providerName,
-          baseUrl: authInfo.baseUrl,
+          presetId,
+          providerName: defaults.providerName,
+          baseUrl: defaults.baseUrl,
           model: authInfo.model,
           apiKey: "",
+          apiKeyMode: getDefaultAIAuthApiKeyMode(Boolean(authInfo.hasApiKey)),
         }
       : { ...EMPTY_AUTH_DRAFT };
+
+    apiKeyVerification = createEmptyApiKeyVerificationState();
+    authFeedbackMode = "none";
   };
 
   // ── Mount: build DOM once ──────────────────────────────
@@ -289,6 +338,17 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     });
   }
 
+  function renderConfigPanel(): void {
+    if (!refs || !getAIChatState().configOpen) return;
+    refs.configContent.innerHTML = renderAuthForm(
+      getAIChatState().authInfo,
+      authDraft,
+      apiKeyVerification,
+      authFeedbackMode
+    );
+    mountModelDropdown();
+  }
+
   // ── Reconcile: patch only changed DOM ──────────────────
 
   function reconcile(): void {
@@ -342,8 +402,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
     if (!prev || prev.configOpen !== state.configOpen || prev.authInfo !== state.authInfo) {
       if (state.configOpen) {
-        refs.configContent.innerHTML = renderAuthForm(state.authInfo, authDraft);
-        mountModelDropdown();
+        renderConfigPanel();
       }
     }
 
@@ -579,18 +638,28 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
 
   /** (Re-)create the model Dropdown after config innerHTML is set */
   function mountModelDropdown(): void {
-    // Destroy previous instance
     if (modelDropdown) {
       modelDropdown.destroy();
       modelDropdown = null;
     }
+
     if (!refs) return;
     const anchor = refs.configContent.querySelector<HTMLDivElement>('[data-ref="model-selector-anchor"]');
     if (!anchor) return;
 
-    const opts = buildModelDropdownOptions(authDraft.model);
+    const authInfo = getAIChatState().authInfo;
+    const isOAuth = authInfo?.authType === "oauth";
+    const availableModels = isOAuth
+      ? oauthModelOptions
+      : mergeAIAuthDiscoveredModels(apiKeyVerification.models, authDraft.model);
+    const opts = buildModelDropdownOptions(availableModels);
+
     modelDropdown = new Dropdown(anchor, {
-      placeholder: getModelDropdownPlaceholder(authDraft.model, getAIChatState().authInfo, authDraft),
+      placeholder: getModelDropdownPlaceholder({
+        authInfo,
+        verificationState: apiKeyVerification,
+        currentModel: authDraft.model,
+      }),
       searchable: opts.length > 5,
       onSelect: (value) => {
         if (value !== null) {
@@ -600,6 +669,30 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     });
     modelDropdown.setOptions(opts);
     modelDropdown.setValue(authDraft.model || null);
+  }
+
+  function resetApiKeyVerification(): void {
+    apiKeyVerification = createEmptyApiKeyVerificationState();
+  }
+
+  function applyAuthPreset(presetId: AIAuthProviderPresetId): void {
+    authDraft.presetId = presetId;
+    const defaults = resolveAIAuthProviderDefaults(presetId, authDraft);
+    authDraft.providerName = defaults.providerName;
+    authDraft.baseUrl = defaults.baseUrl;
+    resetApiKeyVerification();
+    authFeedbackMode = "none";
+    renderConfigPanel();
+  }
+
+  function setAuthApiKeyMode(nextMode: AIAuthApiKeyMode): void {
+    authDraft.apiKeyMode = nextMode;
+    if (nextMode === "keep") {
+      authDraft.apiKey = "";
+    }
+    resetApiKeyVerification();
+    authFeedbackMode = "none";
+    renderConfigPanel();
   }
 
   // ── Event delegation ───────────────────────────────────
@@ -629,13 +722,36 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     if (!(target instanceof HTMLInputElement)) return;
     if (target.name === "providerName") authDraft.providerName = target.value;
     if (target.name === "baseUrl") authDraft.baseUrl = target.value;
+    if (target.name === "model") authDraft.model = target.value;
     if (target.name === "apiKey") authDraft.apiKey = target.value;
 
     if (
       getAIChatState().configOpen &&
       (target.name === "providerName" || target.name === "baseUrl" || target.name === "apiKey")
     ) {
-      scheduleModelFetch();
+      resetApiKeyVerification();
+    }
+  });
+
+  drawer.addEventListener("change", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target || !(target instanceof HTMLInputElement)) return;
+    if (!getAIChatState().configOpen || authFeedbackMode === "none") return;
+    if (!["providerName", "baseUrl", "model", "apiKey"].includes(target.name)) return;
+    renderConfigPanel();
+  });
+
+  drawer.addEventListener("keydown", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (
+      event.key === "Enter" &&
+      target instanceof HTMLInputElement &&
+      target.name === "model" &&
+      getAIChatState().configOpen &&
+      getAIChatState().authInfo?.authType !== "oauth"
+    ) {
+      event.preventDefault();
+      void saveAuth();
     }
   });
 
@@ -663,9 +779,17 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
       case "toggle-config": {
         const willOpen = !getAIChatState().configOpen;
         setAIChatConfigOpen(willOpen);
-        if (willOpen) void fetchModels();
+        if (willOpen && getAIChatState().authInfo?.authType === "oauth") {
+          void fetchOAuthModels();
+        }
         return;
       }
+      case "select-preset":
+        applyAuthPreset((target.dataset.preset as AIAuthProviderPresetId) || "openai");
+        return;
+      case "select-api-key-mode":
+        setAuthApiKeyMode((target.dataset.mode as AIAuthApiKeyMode) || "keep");
+        return;
       case "new-conversation":
         await createConversation();
         return;
@@ -680,6 +804,9 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         return;
       case "save-auth":
         await saveAuth();
+        return;
+      case "verify-auth":
+        await verifyAuth();
         return;
       case "save-oauth-model":
         await saveOAuthModel();
@@ -880,15 +1007,32 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
   }
 
   async function saveAuth(): Promise<void> {
+    const authInfo = getAIChatState().authInfo;
+    const resolvedProvider = resolveAIAuthProviderDefaults(authDraft.presetId, authDraft);
+    const validation = validateAIAuthSetup({
+      providerName: resolvedProvider.providerName,
+      baseUrl: resolvedProvider.baseUrl,
+      model: authDraft.model,
+      apiKey: authDraft.apiKey,
+      allowStoredApiKeyFallback: canReuseStoredApiKey(authInfo, authDraft),
+      requireModel: true,
+    });
+
+    if (!validation.valid) {
+      authFeedbackMode = "save";
+      renderConfigPanel();
+      return;
+    }
+
     try {
-      const authInfo = await options.rpc.request.aiSaveApiKey({
-        providerName: authDraft.providerName.trim() || undefined,
-        baseUrl: authDraft.baseUrl.trim(),
+      const nextAuthInfo = await options.rpc.request.aiSaveApiKey({
+        providerName: validation.resolvedProviderName,
+        baseUrl: validation.normalizedBaseUrl,
         model: authDraft.model.trim(),
         apiKey: authDraft.apiKey.trim(),
       });
-      setAIChatAuthInfo(authInfo);
-      syncAuthDraft(authInfo);
+      setAIChatAuthInfo(nextAuthInfo);
+      syncAuthDraft(nextAuthInfo);
       await refreshConversationList();
       setAIChatConfigOpen(false);
       options.showToast("AI provider settings saved.", "success");
@@ -920,7 +1064,7 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
         syncAuthDraft(authInfo);
         await refreshConversationList();
         setAIChatConfigOpen(false);
-        void fetchModels();
+        void fetchOAuthModels();
         options.showToast("Logged in with OpenAI.", "success");
       } else {
         options.showToast(result.error || "OAuth login failed.", "error");
@@ -947,63 +1091,82 @@ export function initAIChatDrawer(options: AIChatDrawerOptions): AIChatDrawerHand
     }
   }
 
-  async function fetchModels(): Promise<void> {
-    const requestId = ++latestModelFetchRequestId;
+  async function verifyAuth(): Promise<void> {
     const authInfo = getAIChatState().authInfo;
-    const authType = authInfo?.authType === "oauth" ? "oauth" : "api_key";
-    const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
-    const hasStoredApiKey = Boolean(authInfo?.hasApiKey);
+    const resolvedProvider = resolveAIAuthProviderDefaults(authDraft.presetId, authDraft);
+    const validation = validateAIAuthSetup({
+      providerName: resolvedProvider.providerName,
+      baseUrl: resolvedProvider.baseUrl,
+      apiKey: authDraft.apiKey,
+      model: authDraft.model,
+      allowStoredApiKeyFallback: canReuseStoredApiKey(authInfo, authDraft),
+      requireModel: false,
+    });
 
-    if (authType === "api_key" && !hasDraftApiKey && !hasStoredApiKey) {
-      cachedModelOptions = [];
-      modelOptionsStatus = "idle";
-      if (refs && getAIChatState().configOpen) {
-        refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
-        mountModelDropdown();
-      }
+    if (!validation.valid) {
+      authFeedbackMode = "verify";
+      resetApiKeyVerification();
+      renderConfigPanel();
       return;
     }
 
-    modelOptionsStatus = "loading";
-    if (refs && getAIChatState().configOpen) {
-      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
-      mountModelDropdown();
+    authFeedbackMode = "none";
+    apiKeyVerification = {
+      status: "verifying",
+      message: "Verifying connection...",
+      models: [],
+    };
+    renderConfigPanel();
+
+    try {
+      const result = await options.rpc.request.aiVerifyApiKeyConfig({
+        providerName: validation.resolvedProviderName,
+        baseUrl: validation.normalizedBaseUrl,
+        apiKey: authDraft.apiKey.trim() || undefined,
+      });
+
+      authDraft.providerName = result.providerName;
+      authDraft.baseUrl = result.baseUrl;
+      apiKeyVerification = {
+        status: result.success ? "success" : "error",
+        message: result.message,
+        models: result.models,
+      };
+    } catch (error) {
+      apiKeyVerification = {
+        status: "error",
+        message: getErrorMessage(error),
+        models: [],
+      };
     }
+
+    renderConfigPanel();
+  }
+
+  async function fetchOAuthModels(): Promise<void> {
+    const requestId = ++latestModelFetchRequestId;
+    const authInfo = getAIChatState().authInfo;
+    if (authInfo?.authType !== "oauth") {
+      return;
+    }
+
+    oauthModelOptionsStatus = "loading";
+    renderConfigPanel();
 
     try {
       const models = await options.rpc.request.aiListModels({
-        authType,
-        providerName: authType === "api_key" ? authDraft.providerName.trim() || undefined : undefined,
-        baseUrl: authType === "api_key" ? authDraft.baseUrl.trim() : undefined,
-        apiKey: authType === "api_key" ? authDraft.apiKey.trim() || undefined : undefined,
+        authType: "oauth",
       });
       if (requestId !== latestModelFetchRequestId) return;
-      cachedModelOptions = models;
-      modelOptionsStatus = "loaded";
+      oauthModelOptions = models;
+      oauthModelOptionsStatus = "loaded";
     } catch {
       if (requestId !== latestModelFetchRequestId) return;
-      cachedModelOptions = [];
-      modelOptionsStatus = "failed";
+      oauthModelOptions = [];
+      oauthModelOptionsStatus = "failed";
     }
 
-    if (refs && getAIChatState().configOpen) {
-      refs.configContent.innerHTML = renderAuthForm(getAIChatState().authInfo, authDraft);
-      mountModelDropdown();
-    }
-  }
-
-  function scheduleModelFetch(): void {
-    const authInfo = getAIChatState().authInfo;
-    if (authInfo?.authType === "oauth") return;
-
-    if (modelFetchTimer !== null) {
-      window.clearTimeout(modelFetchTimer);
-    }
-
-    modelFetchTimer = window.setTimeout(() => {
-      modelFetchTimer = null;
-      void fetchModels();
-    }, 400);
+    renderConfigPanel();
   }
 
   async function sendMessage(): Promise<void> {
@@ -1306,50 +1469,128 @@ function renderModelSelectorAnchor(): string {
   return `<div data-ref="model-selector-anchor"></div>`;
 }
 
-/** Build DropdownOption[] from cachedModelOptions (or a single-option fallback) */
-function buildModelDropdownOptions(currentModel: string): DropdownOption[] {
-  if (cachedModelOptions.length > 0) {
-    return cachedModelOptions.map((m) => ({
-      value: m.id,
-      label: m.name,
-      sublabel: m.provider,
-    }));
-  }
-  // No fetched models yet — show current model as the only option if available
-  if (currentModel) {
-    return [{ value: currentModel, label: currentModel }];
-  }
-  return [];
+function buildModelDropdownOptions(models: AIModelInfo[]): DropdownOption[] {
+  return models.map((model) => ({
+    value: model.id,
+    label: model.name,
+    sublabel: model.provider,
+  }));
 }
 
-function getModelDropdownPlaceholder(
-  currentModel: string,
-  authInfo: AIAuthInfo | null,
-  authDraft: AuthDraft
-): string {
-  const requiresApiKey = authInfo?.authType !== "oauth";
-  const hasDraftApiKey = authDraft.apiKey.trim().length > 0;
+function getModelDropdownPlaceholder(params: {
+  authInfo: AIAuthInfo | null;
+  verificationState: ApiKeyVerificationState;
+  currentModel: string;
+}): string {
+  if (params.authInfo?.authType === "oauth") {
+    if (oauthModelOptionsStatus === "loading" && !params.currentModel) {
+      return "Loading models...";
+    }
 
-  if (requiresApiKey && !authInfo?.hasApiKey && !hasDraftApiKey && !currentModel) {
-    return "Enter API key to load models";
+    if (oauthModelOptionsStatus === "failed" && !params.currentModel) {
+      return "Unable to load models";
+    }
+
+    if (oauthModelOptionsStatus === "loaded" && oauthModelOptions.length === 0 && !params.currentModel) {
+      return "No models available";
+    }
+
+    return "Select model";
   }
 
-  if (modelOptionsStatus === "loading" && !currentModel) {
+  if (params.verificationState.status === "verifying" && !params.currentModel) {
     return "Loading models...";
-  }
-
-  if (modelOptionsStatus === "failed" && !currentModel) {
-    return "Unable to load models";
-  }
-
-  if (modelOptionsStatus === "loaded" && cachedModelOptions.length === 0 && !currentModel) {
-    return "No models available";
   }
 
   return "Select model";
 }
 
-function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): string {
+function canReuseStoredApiKey(authInfo: AIAuthInfo | null, authDraft: AuthDraft): boolean {
+  const hasStoredApiKey = Boolean(authInfo?.hasApiKey);
+  return hasStoredApiKey && !requiresAIAuthApiKeyInput(hasStoredApiKey, authDraft.apiKeyMode);
+}
+
+function getAuthFormErrors(
+  authInfo: AIAuthInfo | null,
+  authDraft: AuthDraft,
+  authFeedbackMode: AuthFeedbackMode
+): AIAuthFieldErrors {
+  if (authFeedbackMode === "none") {
+    return {};
+  }
+
+  const resolvedProvider = resolveAIAuthProviderDefaults(authDraft.presetId, authDraft);
+  return validateAIAuthSetup({
+    providerName: resolvedProvider.providerName,
+    baseUrl: resolvedProvider.baseUrl,
+    model: authDraft.model,
+    apiKey: authDraft.apiKey,
+    allowStoredApiKeyFallback: canReuseStoredApiKey(authInfo, authDraft),
+    requireModel: authFeedbackMode === "save",
+  }).errors;
+}
+
+function renderFieldError(error: string | undefined): string {
+  return error ? `<div class="ai-chat-field-message error">${escapeHtml(error)}</div>` : "";
+}
+
+function renderFieldHint(message: string, tone: "default" | "success" | "warning" = "default"): string {
+  return `<div class="ai-chat-field-message ${tone}">${escapeHtml(message)}</div>`;
+}
+
+function renderPresetButtons(currentPreset: AIAuthProviderPresetId): string {
+  return `
+    <div class="ai-chat-choice-row">
+      ${(["openai", "custom"] as const).map((presetId) => `
+        <button
+          class="ai-chat-choice-btn ${currentPreset === presetId ? "selected" : ""}"
+          data-action="select-preset"
+          data-preset="${presetId}"
+          type="button"
+        >${getAIAuthPresetLabel(presetId)}</button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderApiKeyModeButtons(currentMode: AIAuthApiKeyMode): string {
+  return `
+    <div class="ai-chat-choice-row">
+      <button
+        class="ai-chat-choice-btn ${currentMode === "keep" ? "selected" : ""}"
+        data-action="select-api-key-mode"
+        data-mode="keep"
+        type="button"
+      >Keep current key</button>
+      <button
+        class="ai-chat-choice-btn ${currentMode === "replace" ? "selected" : ""}"
+        data-action="select-api-key-mode"
+        data-mode="replace"
+        type="button"
+      >Replace key</button>
+    </div>
+  `;
+}
+
+function renderVerificationMessage(verificationState: ApiKeyVerificationState): string {
+  if (!verificationState.message) return "";
+
+  const toneClass =
+    verificationState.status === "success"
+      ? "success"
+      : verificationState.status === "error"
+        ? "error"
+        : "warning";
+
+  return `<div class="ai-chat-config-note ${toneClass}">${escapeHtml(verificationState.message)}</div>`;
+}
+
+function renderAuthForm(
+  authInfo: AIAuthInfo | null,
+  authDraft: AuthDraft,
+  verificationState: ApiKeyVerificationState,
+  authFeedbackMode: AuthFeedbackMode
+): string {
   const isOAuth = authInfo?.authType === "oauth";
 
   if (isOAuth) {
@@ -1363,6 +1604,11 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         <label class="ai-chat-field">
           <span>Model</span>
           ${renderModelSelectorAnchor()}
+          ${
+            oauthModelOptionsStatus === "failed"
+              ? renderFieldHint("Model discovery failed. Retry or keep the current model.", "warning")
+              : ""
+          }
         </label>
         <div class="ai-chat-config-actions">
           <button class="header-btn" data-action="save-oauth-model" type="button">Save Model</button>
@@ -1372,6 +1618,23 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
       </div>
     `;
   }
+
+  const hasStoredApiKey = Boolean(authInfo?.hasApiKey);
+  const errors = getAuthFormErrors(authInfo, authDraft, authFeedbackMode);
+  const requiresApiKeyInput = requiresAIAuthApiKeyInput(hasStoredApiKey, authDraft.apiKeyMode);
+  const modelEntryMode = resolveAIAuthModelEntryMode(verificationState.models);
+  const modelHint = (() => {
+    if (verificationState.status === "success" && verificationState.models.length > 0) {
+      return renderFieldHint("Verified models returned for this provider.", "success");
+    }
+    if (verificationState.status === "success") {
+      return renderFieldHint("Connection verified. Enter the model ID manually.", "warning");
+    }
+    if (verificationState.status === "error") {
+      return renderFieldHint("Model discovery failed. You can still enter a model ID manually.", "warning");
+    }
+    return renderFieldHint("Verify to load models, or enter a model ID manually.");
+  })();
 
   return `
     <div class="ai-chat-config-card">
@@ -1385,27 +1648,78 @@ function renderAuthForm(authInfo: AIAuthInfo | null, authDraft: AuthDraft): stri
         <span class="ai-chat-oauth-hint">Use your ChatGPT Pro/Plus subscription</span>
       </div>
       <div class="ai-chat-config-divider">or use an API key</div>
-      <div class="ai-chat-config-grid">
-        <label class="ai-chat-field">
-          <span>Provider</span>
-          <input class="form-input" name="providerName" value="${escapeHtml(authDraft.providerName)}" />
-        </label>
-        <label class="ai-chat-field">
-          <span>Model</span>
-          ${renderModelSelectorAnchor()}
-        </label>
-      </div>
       <label class="ai-chat-field">
-        <span>Base URL</span>
-        <input class="form-input" name="baseUrl" value="${escapeHtml(authDraft.baseUrl)}" />
+        <span>Provider</span>
+        ${renderPresetButtons(authDraft.presetId)}
+        ${renderFieldHint("OpenAI uses the built-in defaults. Switch to Custom to edit provider metadata.")}
       </label>
+      ${
+        authDraft.presetId === "custom"
+          ? `
+            <div class="ai-chat-config-grid">
+              <label class="ai-chat-field">
+                <span>Provider Name</span>
+                <input class="form-input" name="providerName" value="${escapeHtml(authDraft.providerName)}" placeholder="OpenAI-compatible" />
+                ${renderFieldError(errors.providerName)}
+              </label>
+              <label class="ai-chat-field">
+                <span>Base URL</span>
+                <input class="form-input" name="baseUrl" value="${escapeHtml(authDraft.baseUrl)}" placeholder="https://api.example.com/v1" />
+                ${renderFieldError(errors.baseUrl)}
+              </label>
+            </div>
+          `
+          : `
+            <div class="ai-chat-config-readonly-grid">
+              <div class="ai-chat-config-readonly-cell">
+                <span>Provider Name</span>
+                <strong>${escapeHtml(DEFAULT_OPENAI_PROVIDER_NAME)}</strong>
+              </div>
+              <div class="ai-chat-config-readonly-cell">
+                <span>Base URL</span>
+                <strong>${escapeHtml(DEFAULT_OPENAI_BASE_URL)}</strong>
+              </div>
+            </div>
+          `
+      }
       <label class="ai-chat-field">
         <span>API Key</span>
-        <input class="form-input" type="password" name="apiKey" value="${escapeHtml(authDraft.apiKey)}" placeholder="${
-          authInfo?.hasApiKey ? "Saved. Enter a new key to replace it." : "sk-..."
-        }" />
+        ${
+          hasStoredApiKey
+            ? `
+              ${renderApiKeyModeButtons(authDraft.apiKeyMode)}
+              ${
+                requiresApiKeyInput
+                  ? renderFieldHint("Enter a new key to replace the saved one.")
+                  : renderFieldHint("The saved key will be reused for Verify and Save.", "success")
+              }
+            `
+            : ""
+        }
+        ${
+          requiresApiKeyInput
+            ? `
+              <input class="form-input" type="password" name="apiKey" value="${escapeHtml(authDraft.apiKey)}" placeholder="sk-..." />
+              ${renderFieldError(errors.apiKey)}
+            `
+            : ""
+        }
+      </label>
+      ${renderVerificationMessage(verificationState)}
+      <label class="ai-chat-field">
+        <span>Model</span>
+        ${
+          modelEntryMode === "dropdown"
+            ? renderModelSelectorAnchor()
+            : `<input class="form-input" name="model" value="${escapeHtml(authDraft.model)}" placeholder="gpt-4o-mini" />`
+        }
+        ${renderFieldError(errors.model)}
+        ${modelHint}
       </label>
       <div class="ai-chat-config-actions">
+        <button class="header-btn" data-action="verify-auth" type="button" ${verificationState.status === "verifying" ? "disabled" : ""}>
+          ${verificationState.status === "verifying" ? "Verifying..." : "Verify"}
+        </button>
         <button class="header-btn" data-action="save-auth" type="button">Save</button>
         ${authInfo?.hasApiKey ? `<button class="header-btn" data-action="clear-auth" type="button">Clear</button>` : ""}
       </div>

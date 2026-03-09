@@ -135,7 +135,10 @@
 }
 
 .ai-chat-config.open {
-  max-height: 420px;
+  max-height: min(520px, 58vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .ai-chat-config-card {
@@ -183,9 +186,113 @@
   cursor: pointer;
 }
 
+.ai-chat-choice-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-chat-choice-btn {
+  border: 1px solid var(--border-default);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.ai-chat-choice-btn:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+}
+
+.ai-chat-choice-btn.selected {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+
+.ai-chat-config-readonly-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ai-chat-config-readonly-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ai-chat-config-readonly-cell span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ai-chat-config-readonly-cell strong {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.ai-chat-field-message {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.ai-chat-field-message.error {
+  color: var(--error);
+}
+
+.ai-chat-field-message.success {
+  color: var(--success);
+}
+
+.ai-chat-field-message.warning {
+  color: var(--warning);
+}
+
+.ai-chat-config-note {
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+}
+
+.ai-chat-config-note.success {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.ai-chat-config-note.error {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.ai-chat-config-note.warning {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .ai-chat-config-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .ai-chat-oauth-section {
@@ -193,6 +300,7 @@
   align-items: center;
   gap: 10px;
   padding: 6px 0;
+  flex-wrap: wrap;
 }
 
 .ai-chat-oauth-btn {
