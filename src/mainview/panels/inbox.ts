@@ -4,6 +4,7 @@ import { renderDataTable } from "../components/data-table";
 import { getData, isSuccess, getErrorMessage } from "../components/result-normalizers";
 import { isStandardEnvelope } from "../components/result-normalizers";
 import { getSelectedIgUserId, isPowerUserMode } from "../state/account-context";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 
@@ -27,28 +28,7 @@ export function renderInboxPanel(
   const visibleTabs = powerUser ? TABS : TABS.filter((tab) => tab.id !== "auto-reply");
   let activeTab: TabId = "ig";
 
-  // Root structure
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Inbox";
-  panel.appendChild(title);
-
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  const resultArea = document.createElement("div");
-  resultArea.className = "result-section";
-  panel.appendChild(resultArea);
-
-  container.innerHTML = "";
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Inbox");
 
   // ── Tab rendering ────────────────────────────────────
 

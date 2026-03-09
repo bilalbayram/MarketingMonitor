@@ -5,6 +5,7 @@ import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
 import { getData } from "../components/result-normalizers";
 import { getSelectedIgUserId, getIgAccounts, isPowerUserMode } from "../state/account-context";
+import { createPanelShell } from "../lib/panel-shell";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
 export type MediaAssetResolver = (url: string) => Promise<string | null>;
@@ -42,31 +43,7 @@ export function renderInstagramPanel(
   let activeTab: TabId = "posts";
   let activePublishSubTab: PublishSubTabId = "feed";
 
-  // Root structure
-  const panel = document.createElement("div");
-  panel.className = "panel";
-
-  const title = document.createElement("h2");
-  title.className = "panel-title";
-  title.textContent = "Instagram";
-  panel.appendChild(title);
-
-  // Tabs bar
-  const tabBar = document.createElement("div");
-  tabBar.className = "subcmd-tabs";
-  panel.appendChild(tabBar);
-
-  // Content area
-  const contentArea = document.createElement("div");
-  panel.appendChild(contentArea);
-
-  // Result area
-  const resultArea = document.createElement("div");
-  resultArea.className = "result-section";
-  panel.appendChild(resultArea);
-
-  container.innerHTML = "";
-  container.appendChild(panel);
+  const { tabBar, contentArea, resultArea } = createPanelShell(container, "Instagram");
 
   // ── Tab rendering ────────────────────────────────────
 
