@@ -1,7 +1,8 @@
 import type { CommandRequest, CommandResult } from "../../shared/types";
 import { renderResult } from "../components/result-panel";
 import { renderDataTable } from "../components/data-table";
-import { getData } from "../components/result-normalizers";
+import { getData, isSuccess, getErrorMessage } from "../components/result-normalizers";
+import { isStandardEnvelope } from "../components/result-normalizers";
 import { getSelectedIgUserId, isPowerUserMode } from "../state/account-context";
 
 export type PanelExecuteFn = (request: CommandRequest) => Promise<CommandResult>;
@@ -108,6 +109,12 @@ export function renderInboxPanel(
       globalFlags: { output: "json" },
     }).then((result) => {
       loadingEl.remove();
+
+      if (!isSuccess(result)) {
+        renderInlineError(contentArea, result);
+        return;
+      }
+
       const rows = getData(result);
 
       if (!Array.isArray(rows) || rows.length === 0) {
@@ -165,7 +172,11 @@ export function renderInboxPanel(
         globalFlags: { output: "json" },
       });
       resultArea.innerHTML = "";
-      renderResult(resultArea, result);
+      if (!isSuccess(result)) {
+        renderInlineError(resultArea, result);
+      } else {
+        renderResult(resultArea, result);
+      }
       form.remove();
     });
 
@@ -226,6 +237,12 @@ export function renderInboxPanel(
       globalFlags: { output: "json" },
     }).then((result) => {
       loadingEl.remove();
+
+      if (!isSuccess(result)) {
+        renderInlineError(parent, result);
+        return;
+      }
+
       const rows = getData(result);
 
       if (!Array.isArray(rows) || rows.length === 0) {
@@ -282,7 +299,11 @@ export function renderInboxPanel(
         globalFlags: { output: "json" },
       });
       resultArea.innerHTML = "";
-      renderResult(resultArea, result);
+      if (!isSuccess(result)) {
+        renderInlineError(resultArea, result);
+      } else {
+        renderResult(resultArea, result);
+      }
       form.remove();
     });
 
@@ -344,7 +365,11 @@ export function renderInboxPanel(
       submitBtn.disabled = false;
       submitBtn.textContent = "Set Auto-Reply";
       resultArea.innerHTML = "";
-      renderResult(resultArea, result);
+      if (!isSuccess(result)) {
+        renderInlineError(resultArea, result);
+      } else {
+        renderResult(resultArea, result);
+      }
     });
     form.appendChild(submitBtn);
 
@@ -393,6 +418,84 @@ export function renderInboxPanel(
     });
 
     return card;
+  }
+
+  function renderInlineError(target: HTMLElement, result: CommandResult): void {
+    target.innerHTML = "";
+
+    // Extract structured error info
+    const env = result.mode === "envelope" ? result.envelope : null;
+    const stdErr = env && isStandardEnvelope(env) && env.error ? env.error : null;
+    const errMsg = getErrorMessage(result) || "Command failed";
+
+    const card = document.createElement("div");
+    card.style.cssText = "border: 1px solid var(--error-border, #f5c6cb); background: var(--error-bg, #fff5f5); border-radius: 10px; padding: 16px 20px; max-width: 560px;";
+
+    // Icon + title row
+    const header = document.createElement("div");
+    header.style.cssText = "display: flex; align-items: center; gap: 8px; margin-bottom: 8px;";
+    const icon = document.createElement("span");
+    icon.style.cssText = "font-size: 18px;";
+    icon.textContent = "\u26A0\uFE0F";
+    header.appendChild(icon);
+    const titleEl = document.createElement("span");
+    titleEl.style.cssText = "font-weight: 600; color: var(--error-title, #c0392b);";
+    titleEl.textContent = stdErr?.type || "Error";
+    header.appendChild(titleEl);
+    if (stdErr?.code) {
+      const codeEl = document.createElement("span");
+      codeEl.style.cssText = "font-size: 12px; color: var(--text-muted); margin-left: auto;";
+      codeEl.textContent = `Code ${stdErr.code}${stdErr.error_subcode ? ` / ${stdErr.error_subcode}` : ""}`;
+      header.appendChild(codeEl);
+    }
+    card.appendChild(header);
+
+    // Message
+    const msgEl = document.createElement("div");
+    msgEl.style.cssText = "color: var(--text-primary); line-height: 1.5; margin-bottom: 12px;";
+    msgEl.textContent = errMsg;
+    card.appendChild(msgEl);
+
+    // Permission error? Show re-auth hint
+    const isPermissionError = stdErr?.code === 3 || stdErr?.code === 10 || stdErr?.code === 190 ||
+      errMsg.toLowerCase().includes("capability") || errMsg.toLowerCase().includes("permission");
+
+    if (isPermissionError) {
+      const hint = document.createElement("div");
+      hint.style.cssText = "background: var(--bg-subtle, #f8f9fa); border-radius: 8px; padding: 12px; margin-bottom: 12px;";
+      hint.innerHTML = `<div style="font-weight: 600; margin-bottom: 4px;">Missing Permissions</div>
+        <div style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">
+          This API requires messaging scopes. Re-authenticate with the <strong>IG Messaging</strong> scope pack:<br>
+          <code style="display: inline-block; margin-top: 6px; padding: 4px 8px; background: var(--bg-code, #eee); border-radius: 4px; font-size: 12px;">Auth &gt; Setup &gt; Scope Pack: IG Messaging</code><br>
+          <span style="margin-top: 4px; display: inline-block;">Or use custom scopes: <code style="padding: 2px 6px; background: var(--bg-code, #eee); border-radius: 4px; font-size: 12px;">instagram_manage_messages,pages_messaging,pages_manage_metadata</code></span>
+        </div>`;
+      card.appendChild(hint);
+    }
+
+    // Remediation actions
+    if (stdErr?.remediation?.actions?.length) {
+      const actList = document.createElement("ul");
+      actList.style.cssText = "margin: 0 0 12px 16px; padding: 0; color: var(--text-muted); font-size: 13px; line-height: 1.6;";
+      for (const action of stdErr.remediation.actions) {
+        const li = document.createElement("li");
+        li.textContent = action;
+        actList.appendChild(li);
+      }
+      card.appendChild(actList);
+    }
+
+    // Trace footer
+    const meta: string[] = [];
+    if (stdErr?.fbtrace_id) meta.push(`trace: ${stdErr.fbtrace_id}`);
+    if (stdErr?.status_code) meta.push(`HTTP ${stdErr.status_code}`);
+    if (meta.length) {
+      const footer = document.createElement("div");
+      footer.style.cssText = "font-size: 11px; color: var(--text-muted); opacity: 0.7; font-family: monospace;";
+      footer.textContent = meta.join(" \u00B7 ");
+      card.appendChild(footer);
+    }
+
+    target.appendChild(card);
   }
 
   function labeled(text: string, control: HTMLElement, required?: boolean): HTMLElement {

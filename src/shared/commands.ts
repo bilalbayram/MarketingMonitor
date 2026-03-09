@@ -75,7 +75,7 @@ export const ROUTES: CommandRoute[] = [
       flag("app-id", "App ID", { required: true }),
       flag("app-secret", "App Secret", { required: true }),
       flag("mode", "Auth Mode", { type: "select", options: [{ value: "both", label: "Both" }, { value: "facebook", label: "Facebook" }, { value: "instagram", label: "Instagram" }], defaultValue: "both" }),
-      flag("scope-pack", "Scope Pack", { type: "select", options: [{ value: "solo_smb", label: "Solo SMB" }, { value: "ads_only", label: "Ads Only" }, { value: "ig_publish", label: "IG Publish" }], defaultValue: "solo_smb" }),
+      flag("scope-pack", "Scope Pack", { type: "select", options: [{ value: "solo_smb", label: "Solo SMB" }, { value: "ads_only", label: "Ads Only" }, { value: "ig_publish", label: "IG Publish" }, { value: "ig_messaging", label: "IG Messaging" }], defaultValue: "solo_smb" }),
       flag("scopes", "Custom Scopes", { placeholder: "ads_management,ads_read", helpText: "Overrides --scope-pack" }),
       flag("page-id", "Page ID", { helpText: "Optional page binding" }),
       flag("ig-user-id", "IG User ID", { helpText: "Optional Instagram binding" }),
