@@ -137,4 +137,20 @@ describe("AI auth verification", () => {
     expect(saved.model).toBe("model-b");
     expect(getStoredAIApiKey()).toBe("sk-original");
   });
+
+  it("blocks verification when the stored API key looks like a URL", async () => {
+    const { initDB, saveAIAuthInfo, verifyAIApiKeyConfig } = await loadModules();
+    initDB(":memory:");
+    saveAIAuthInfo({
+      providerName: "OpenAI-compatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "minimax/minimax-m2.5",
+      apiKey: "https://openrouter.ai/api/v1/chat/completions",
+    });
+
+    await expect(verifyAIApiKeyConfig({
+      providerName: "OpenAI-compatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+    })).rejects.toThrow("saved API key looks like a URL");
+  });
 });

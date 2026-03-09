@@ -3,6 +3,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import {
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_OPENAI_PROVIDER_NAME,
+  isUrlLikeApiKey,
   normalizeAIBaseUrl,
   validateAIAuthSetup,
   type AIAuthInfo,
@@ -194,6 +195,11 @@ function validateAndResolveApiKeyConfig(params: {
     throw new Error(firstError || "Invalid AI provider settings.");
   }
 
+  const resolvedApiKey = params.apiKey?.trim() || getStoredAIApiKey() || "";
+  if (resolvedApiKey && isUrlLikeApiKey(resolvedApiKey)) {
+    throw new Error("The saved API key looks like a URL. Replace it in AI settings.");
+  }
+
   return {
     providerName: validation.resolvedProviderName || DEFAULT_OPENAI_PROVIDER_NAME,
     baseUrl: validation.normalizedBaseUrl || normalizeAIBaseUrl(params.baseUrl),
@@ -323,6 +329,9 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
   const apiKey = getStoredAIApiKey();
   if (!apiKey) {
     throw new Error("Save an API key in the AI drawer before sending messages.");
+  }
+  if (isUrlLikeApiKey(apiKey)) {
+    throw new Error("The saved API key looks like a URL. Replace it in AI settings.");
   }
 
   const baseUrl = normalizeAIBaseUrl(conversation?.providerBaseUrl || authInfo.baseUrl);

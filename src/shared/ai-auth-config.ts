@@ -127,6 +127,8 @@ export function validateAIAuthSetup(params: AIAuthValidationParams): AIAuthLocal
 
   if (!apiKey && !params.allowStoredApiKeyFallback) {
     errors.apiKey = "Enter an API key.";
+  } else if (apiKey && isUrlLikeApiKey(apiKey)) {
+    errors.apiKey = "API keys cannot be URLs.";
   }
 
   return {
@@ -137,6 +139,11 @@ export function validateAIAuthSetup(params: AIAuthValidationParams): AIAuthLocal
       ? normalizeAIBaseUrl(resolvedProvider.baseUrl)
       : "",
   };
+}
+
+export function isUrlLikeApiKey(value: string | null | undefined): boolean {
+  const trimmed = value?.trim() ?? "";
+  return trimmed.startsWith("http://") || trimmed.startsWith("https://");
 }
 
 export function resolveAIAuthModelEntryMode(models: AIModelInfo[]): AIAuthModelEntryMode {

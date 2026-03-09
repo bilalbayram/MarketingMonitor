@@ -87,6 +87,24 @@ describe("AI auth setup helpers", () => {
     });
   });
 
+  it("rejects API keys that look like URLs", () => {
+    expect(validateAIAuthSetup({
+      providerName: "Custom Provider",
+      baseUrl: "https://api.example.com/v1",
+      model: "model-a",
+      apiKey: "https://openrouter.ai/api/v1/chat/completions",
+      allowStoredApiKeyFallback: false,
+      requireModel: true,
+    })).toEqual({
+      valid: false,
+      errors: {
+        apiKey: "API keys cannot be URLs.",
+      },
+      resolvedProviderName: "Custom Provider",
+      normalizedBaseUrl: "https://api.example.com/v1",
+    });
+  });
+
   it("preserves a saved model that was not returned by discovery", () => {
     expect(mergeAIAuthDiscoveredModels([
       { id: "gpt-4o", name: "GPT-4o", provider: "openai" },
