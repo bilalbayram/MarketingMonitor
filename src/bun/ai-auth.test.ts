@@ -25,6 +25,27 @@ afterEach(async () => {
 });
 
 describe("AI auth verification", () => {
+  it("injects a bearer token into OpenAI-compatible fetch requests when it is missing", async () => {
+    const { createOpenAICompatibleFetch } = await loadModules();
+
+    let capturedAuthorization = "";
+    globalThis.fetch = (async (_input, init) => {
+      capturedAuthorization = new Headers(init?.headers).get("Authorization") || "";
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    const authorizedFetch = createOpenAICompatibleFetch("sk-runtime");
+    await authorizedFetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ model: "test-model" }),
+    });
+
+    expect(capturedAuthorization).toBe("Bearer sk-runtime");
+  });
+
   it("reuses the stored key when verifying without a replacement input", async () => {
     const { initDB, saveAIAuthInfo, verifyAIApiKeyConfig } = await loadModules();
     initDB(":memory:");

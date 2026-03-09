@@ -157,6 +157,21 @@ async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 15
   }
 }
 
+export function createOpenAICompatibleFetch(apiKey: string): typeof globalThis.fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+
+    if (!headers.has("Authorization") && apiKey) {
+      headers.set("Authorization", `Bearer ${apiKey}`);
+    }
+
+    return fetch(input, {
+      ...init,
+      headers,
+    });
+  }) as typeof globalThis.fetch;
+}
+
 function validateAndResolveApiKeyConfig(params: {
   providerName?: string;
   baseUrl: string;
@@ -320,6 +335,7 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
     name: normalizeProviderName(authInfo.providerName),
     baseURL: baseUrl,
     apiKey,
+    fetch: createOpenAICompatibleFetch(apiKey),
   });
 
   return {
