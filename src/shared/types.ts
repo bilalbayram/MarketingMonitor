@@ -177,3 +177,4 @@ export type MetaCLIInstallResult = {
 };
 
 export * from "./ai-types";
+export * from "./ai-auth-config";

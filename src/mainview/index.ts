@@ -12,6 +12,8 @@ import type {
   AIChatSendMessageResult,
   AIConversation,
   AIConversationWithMessages,
+  AIModelInfo,
+  AIVerifyApiKeyConfigResult,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -96,6 +98,10 @@ type MarketingMonitorRPC = {
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: { providerName?: string; baseUrl: string; model: string; apiKey: string }; response: AIAuthInfo };
+      aiVerifyApiKeyConfig: {
+        params: { providerName?: string; baseUrl: string; apiKey?: string };
+        response: AIVerifyApiKeyConfigResult;
+      };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
       aiListModels: {
@@ -105,7 +111,7 @@ type MarketingMonitorRPC = {
           baseUrl?: string;
           apiKey?: string;
         };
-        response: Array<{ id: string; name: string; provider: string }>;
+        response: AIModelInfo[];
       };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
       checkForUpdate: { params: {}; response: { updateAvailable: boolean; version: string; hash: string; error: string } };

@@ -21,6 +21,8 @@ import type {
   AIChatSendMessageParams,
   AIChatSendMessageResult,
   AIConversation,
+  AIModelInfo,
+  AIVerifyApiKeyConfigResult,
   CommandRequest,
   CommandResult,
   CommandRoute,
@@ -61,7 +63,15 @@ import {
   sendAIChatMessage,
   setAIChatEventEmitter,
 } from "./ai";
-import { clearAIAuth, getAIAuthInfo, saveAIApiKey, saveOAuthModelChoice, startOAuthFlow, fetchAvailableModels, type ModelInfo } from "./ai-auth";
+import {
+  clearAIAuth,
+  fetchAvailableModels,
+  getAIAuthInfo,
+  saveAIApiKey,
+  saveOAuthModelChoice,
+  startOAuthFlow,
+  verifyAIApiKeyConfig,
+} from "./ai-auth";
 import { getHomeDir } from "./runtime";
 
 // Initialize database
@@ -227,6 +237,10 @@ type MarketingMonitorRPC = {
       aiChatRespondToApproval: { params: AIChatRespondToApprovalParams; response: { success: boolean } };
       aiGetAuthInfo: { params: {}; response: AIAuthInfo };
       aiSaveApiKey: { params: Parameters<typeof saveAIApiKey>[0]; response: AIAuthInfo };
+      aiVerifyApiKeyConfig: {
+        params: { providerName?: string; baseUrl: string; apiKey?: string };
+        response: AIVerifyApiKeyConfigResult;
+      };
       aiClearAuth: { params: {}; response: { success: boolean } };
       aiStartOAuth: { params: {}; response: { success: boolean; error?: string } };
       aiListModels: {
@@ -236,7 +250,7 @@ type MarketingMonitorRPC = {
           baseUrl?: string;
           apiKey?: string;
         };
-        response: ModelInfo[];
+        response: AIModelInfo[];
       };
       aiSaveOAuthModel: { params: { model: string }; response: AIAuthInfo };
       checkForUpdate: { params: {}; response: { updateAvailable: boolean; version: string; hash: string; error: string } };
@@ -400,6 +414,8 @@ const marketingMonitorRPC = BrowserView.defineRPC<MarketingMonitorRPC>({
       aiGetAuthInfo: () => getAIAuthInfo(),
 
       aiSaveApiKey: (params) => saveAIApiKey(params),
+
+      aiVerifyApiKeyConfig: (params) => verifyAIApiKeyConfig(params),
 
       aiClearAuth: () => {
         clearAIAuth();

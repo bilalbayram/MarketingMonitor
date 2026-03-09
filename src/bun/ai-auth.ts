@@ -1,6 +1,18 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenAI } from "@ai-sdk/openai";
-import { normalizeAIBaseUrl, type AIAuthInfo, type AIConversation, type AISaveApiKeyParams } from "../shared/types";
+import {
+  DEFAULT_OPENAI_BASE_URL,
+  DEFAULT_OPENAI_PROVIDER_NAME,
+  isUrlLikeApiKey,
+  normalizeAIBaseUrl,
+  validateAIAuthSetup,
+  type AIAuthInfo,
+  type AIConversation,
+  type AIModelInfo,
+  type AISaveApiKeyParams,
+  type AIVerifyApiKeyConfigParams,
+  type AIVerifyApiKeyConfigResult,
+} from "../shared/types";
 import {
   clearAIAuthInfo,
   getStoredAIAuthInfo,
@@ -11,9 +23,6 @@ import {
   type OAuthTokens,
 } from "./db";
 
-const DEFAULT_PROVIDER_NAME = "OpenAI-compatible";
-const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-
 // ── Codex OAuth Constants (matching OpenCode/Codex CLI) ──
 
 const OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -23,12 +32,6 @@ const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_REDIRECT_PORT}/auth/callbac
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses";
 const OAUTH_DUMMY_KEY = "codex-oauth-placeholder";
 
-export type ModelInfo = {
-  id: string;
-  name: string;
-  provider: string;
-};
-
 type FetchAvailableModelsParams = {
   authType: "api_key" | "oauth";
   providerName?: string;
@@ -36,11 +39,11 @@ type FetchAvailableModelsParams = {
   apiKey?: string;
 };
 
-const cachedModelsByProvider = new Map<string, { models: ModelInfo[]; fetchedAt: number }>();
+const cachedModelsByProvider = new Map<string, { models: AIModelInfo[]; fetchedAt: number }>();
 const MODEL_CACHE_TTL = 60 * 60_000; // 1 hour
 
 // Known Codex-compatible models (same as OpenCode's allowlist)
-const CODEX_MODELS: ModelInfo[] = [
+const CODEX_MODELS: AIModelInfo[] = [
   { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", provider: "openai" },
   { id: "gpt-5.2-codex", name: "GPT-5.2 Codex", provider: "openai" },
   { id: "gpt-5.1-codex", name: "GPT-5.1 Codex", provider: "openai" },
@@ -52,14 +55,14 @@ const CODEX_MODELS: ModelInfo[] = [
 
 const DEFAULT_CODEX_MODEL = "gpt-5.3-codex";
 
-export async function fetchAvailableModels(params: FetchAvailableModelsParams): Promise<ModelInfo[]> {
+export async function fetchAvailableModels(params: FetchAvailableModelsParams): Promise<AIModelInfo[]> {
   if (params.authType === "oauth") {
     return CODEX_MODELS;
   }
 
   const authInfo = getStoredAIAuthInfo();
-  const providerName = params.providerName?.trim() || authInfo?.providerName || DEFAULT_PROVIDER_NAME;
-  const baseUrl = normalizeAIBaseUrl(params.baseUrl || authInfo?.baseUrl || DEFAULT_BASE_URL);
+  const providerName = params.providerName?.trim() || authInfo?.providerName || DEFAULT_OPENAI_PROVIDER_NAME;
+  const baseUrl = normalizeAIBaseUrl(params.baseUrl || authInfo?.baseUrl || DEFAULT_OPENAI_BASE_URL);
   const apiKey = params.apiKey?.trim() || getStoredAIApiKey() || "";
   if (!apiKey) {
     return [];
@@ -104,7 +107,7 @@ export async function fetchAvailableModels(params: FetchAvailableModelsParams): 
             id: entry,
             name: entry,
             provider: providerName,
-          } satisfies ModelInfo;
+          } satisfies AIModelInfo;
         }
 
         if (!entry?.id) {
@@ -115,9 +118,9 @@ export async function fetchAvailableModels(params: FetchAvailableModelsParams): 
           id: entry.id,
           name: entry.name || entry.id,
           provider: entry.owned_by || providerName,
-        } satisfies ModelInfo;
+        } satisfies AIModelInfo;
       })
-      .filter((model): model is ModelInfo => Boolean(model))
+      .filter((model): model is AIModelInfo => Boolean(model))
       .sort((left, right) => left.name.localeCompare(right.name));
 
     cachedModelsByProvider.set(cacheKey, { models, fetchedAt: Date.now() });
@@ -155,12 +158,60 @@ async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 15
   }
 }
 
+export function createOpenAICompatibleFetch(apiKey: string): typeof globalThis.fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+
+    if (!headers.has("Authorization") && apiKey) {
+      headers.set("Authorization", `Bearer ${apiKey}`);
+    }
+
+    return fetch(input, {
+      ...init,
+      headers,
+    });
+  }) as typeof globalThis.fetch;
+}
+
+function validateAndResolveApiKeyConfig(params: {
+  providerName?: string;
+  baseUrl: string;
+  model?: string;
+  apiKey?: string;
+  requireModel: boolean;
+}): { providerName: string; baseUrl: string } {
+  const providerName = params.providerName?.trim() || "";
+  const validation = validateAIAuthSetup({
+    providerName,
+    baseUrl: params.baseUrl,
+    model: params.model,
+    apiKey: params.apiKey,
+    allowStoredApiKeyFallback: Boolean(getStoredAIApiKey()),
+    requireModel: params.requireModel,
+  });
+
+  if (!validation.valid) {
+    const firstError = Object.values(validation.errors).find(Boolean);
+    throw new Error(firstError || "Invalid AI provider settings.");
+  }
+
+  const resolvedApiKey = params.apiKey?.trim() || getStoredAIApiKey() || "";
+  if (resolvedApiKey && isUrlLikeApiKey(resolvedApiKey)) {
+    throw new Error("The saved API key looks like a URL. Replace it in AI settings.");
+  }
+
+  return {
+    providerName: validation.resolvedProviderName || DEFAULT_OPENAI_PROVIDER_NAME,
+    baseUrl: validation.normalizedBaseUrl || normalizeAIBaseUrl(params.baseUrl),
+  };
+}
+
 export function getAIAuthInfo(): AIAuthInfo {
   const stored = getStoredAIAuthInfo();
   if (!stored) {
     return {
-      providerName: DEFAULT_PROVIDER_NAME,
-      baseUrl: DEFAULT_BASE_URL,
+      providerName: DEFAULT_OPENAI_PROVIDER_NAME,
+      baseUrl: DEFAULT_OPENAI_BASE_URL,
       model: "",
       authType: "api_key",
       hasApiKey: false,
@@ -183,19 +234,73 @@ export function getAIAuthInfo(): AIAuthInfo {
 
   return {
     ...stored,
-    providerName: stored.providerName || DEFAULT_PROVIDER_NAME,
+    providerName: stored.providerName || DEFAULT_OPENAI_PROVIDER_NAME,
     baseUrl: normalizeAIBaseUrl(stored.baseUrl),
     model: stored.model || "",
   };
 }
 
 export function saveAIApiKey(params: AISaveApiKeyParams): AIAuthInfo {
+  const validated = validateAndResolveApiKeyConfig({
+    providerName: params.providerName,
+    baseUrl: params.baseUrl,
+    model: params.model,
+    apiKey: params.apiKey,
+    requireModel: true,
+  });
+
   return saveAIAuthInfo({
-    providerName: params.providerName?.trim() || DEFAULT_PROVIDER_NAME,
-    baseUrl: normalizeAIBaseUrl(params.baseUrl),
+    providerName: validated.providerName,
+    baseUrl: validated.baseUrl,
     model: params.model.trim(),
     apiKey: params.apiKey.trim(),
   });
+}
+
+export async function verifyAIApiKeyConfig(
+  params: AIVerifyApiKeyConfigParams
+): Promise<AIVerifyApiKeyConfigResult> {
+  const validated = validateAndResolveApiKeyConfig({
+    providerName: params.providerName,
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    requireModel: false,
+  });
+
+  try {
+    const models = await fetchAvailableModels({
+      authType: "api_key",
+      providerName: validated.providerName,
+      baseUrl: validated.baseUrl,
+      apiKey: params.apiKey?.trim() || undefined,
+    });
+
+    if (models.length === 0) {
+      return {
+        success: true,
+        providerName: validated.providerName,
+        baseUrl: validated.baseUrl,
+        message: "Connection verified, but no models were returned. Enter a model manually.",
+        models: [],
+      };
+    }
+
+    return {
+      success: true,
+      providerName: validated.providerName,
+      baseUrl: validated.baseUrl,
+      message: `Connection verified. Found ${models.length} available model${models.length === 1 ? "" : "s"}.`,
+      models,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      providerName: validated.providerName,
+      baseUrl: validated.baseUrl,
+      message: error instanceof Error ? error.message : "Unable to verify the AI provider settings.",
+      models: [],
+    };
+  }
 }
 
 export function saveOAuthModelChoice(model: string): AIAuthInfo {
@@ -225,6 +330,9 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
   if (!apiKey) {
     throw new Error("Save an API key in the AI drawer before sending messages.");
   }
+  if (isUrlLikeApiKey(apiKey)) {
+    throw new Error("The saved API key looks like a URL. Replace it in AI settings.");
+  }
 
   const baseUrl = normalizeAIBaseUrl(conversation?.providerBaseUrl || authInfo.baseUrl);
   const modelId = conversation?.model || authInfo.model;
@@ -236,6 +344,7 @@ export function resolveAIModel(conversation?: Pick<AIConversation, "providerBase
     name: normalizeProviderName(authInfo.providerName),
     baseURL: baseUrl,
     apiKey,
+    fetch: createOpenAICompatibleFetch(apiKey),
   });
 
   return {
@@ -266,14 +375,14 @@ function resolveCodexModel(
   // Use @ai-sdk/openai which defaults to Responses API format —
   // the Codex endpoint requires Responses API, not Chat Completions
   const provider = createOpenAI({
-    baseURL: DEFAULT_BASE_URL,
+    baseURL: DEFAULT_OPENAI_BASE_URL,
     apiKey: OAUTH_DUMMY_KEY,
     fetch: codexFetch,
   });
 
   return {
     providerName: "ChatGPT (Codex)",
-    baseUrl: DEFAULT_BASE_URL,
+    baseUrl: DEFAULT_OPENAI_BASE_URL,
     modelId,
     model: provider.responses(modelId),
     isCodex: true,
