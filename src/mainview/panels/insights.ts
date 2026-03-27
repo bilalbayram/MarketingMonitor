@@ -699,6 +699,8 @@ export function renderInsightsPanel(
     const accentColor = style.getPropertyValue("--accent").trim() || "#5b8def";
     const borderColor = style.getPropertyValue("--border-subtle").trim() || "#2a2e44";
     const textMuted = style.getPropertyValue("--text-muted").trim() || "#6b7280";
+    const textPrimary = style.getPropertyValue("--text-primary").trim() || "#e8eaed";
+    const textSecondary = style.getPropertyValue("--text-secondary").trim() || "#9ba1b0";
     const surfaceBg = style.getPropertyValue("--bg-surface").trim() || "#222538";
 
     const dpr = window.devicePixelRatio || 1;
@@ -710,7 +712,7 @@ export function renderInsightsPanel(
     const W = rect.width;
     const H = rect.height;
     const PAD_LEFT = 60;
-    const PAD_RIGHT = 60;
+    const PAD_RIGHT = 24;
     const PAD_TOP = 16;
     const PAD_BOTTOM = 32;
     const chartW = W - PAD_LEFT - PAD_RIGHT;
@@ -720,12 +722,15 @@ export function renderInsightsPanel(
     const spendValues = rows.map((r) => num(r.spend));
     const maxSpend = Math.max(...spendValues, 1);
 
-    const lineData: { key: string; color: string; values: number[] }[] = CHART_LINES.map((l) => ({
-      key: l.key,
-      color: l.color,
-      values: rows.map((r) => num(r[l.key])),
-    }));
-    const maxCount = Math.max(...lineData.flatMap((l) => l.values), 1);
+    const nonClickVals = CHART_LINES.filter(l => l.key !== "clicks").flatMap(l => rows.map(r => num(r[l.key])));
+    const maxCount = Math.max(...nonClickVals, 1);
+    const maxClicks = Math.max(...rows.map(r => num(r.clicks)), 1);
+
+    const lineData: { key: string; color: string; label: string; values: number[]; max: number }[] = CHART_LINES.map((l) => {
+      const values = rows.map((r) => num(r[l.key]));
+      const max = l.key === "clicks" ? maxClicks : maxCount;
+      return { key: l.key, color: l.color, label: l.label, values, max };
+    });
 
     const labels = rows.map((r) => {
       const d = String(r.date_start || "");
@@ -758,10 +763,6 @@ export function renderInsightsPanel(
       ctx.textAlign = "right";
       ctx.fillText(formatCompact(gridVal, sym), PAD_LEFT - 8, y + 4);
 
-      // Right Y-axis (count)
-      const countVal = maxCount - (maxCount / gridLines) * i;
-      ctx.textAlign = "left";
-      ctx.fillText(formatCompactCount(countVal), PAD_LEFT + chartW + 8, y + 4);
     }
     ctx.setLineDash([]);
 
@@ -795,7 +796,7 @@ export function renderInsightsPanel(
       }
     }
 
-    // Lines (impressions, clicks, reach) on right Y-axis
+    // Lines (impressions, clicks, reach) — each scaled to its own max
     for (const line of lineData) {
       ctx.strokeStyle = line.color;
       ctx.lineWidth = 2;
@@ -804,7 +805,7 @@ export function renderInsightsPanel(
       ctx.beginPath();
       for (let i = 0; i < barCount; i++) {
         const x = PAD_LEFT + gap + i * (barWidth + gap) + barWidth / 2;
-        const y = PAD_TOP + chartH - (line.values[i] / maxCount) * chartH;
+        const y = PAD_TOP + chartH - (line.values[i] / line.max) * chartH;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -814,10 +815,93 @@ export function renderInsightsPanel(
       ctx.fillStyle = line.color;
       for (let i = 0; i < barCount; i++) {
         const x = PAD_LEFT + gap + i * (barWidth + gap) + barWidth / 2;
-        const y = PAD_TOP + chartH - (line.values[i] / maxCount) * chartH;
+        const y = PAD_TOP + chartH - (line.values[i] / line.max) * chartH;
         ctx.beginPath();
         ctx.arc(x, y, 3, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    // ── Hover tooltip with haptic pop ──
+    const section = canvas.parentElement;
+    if (section) {
+      section.style.position = "relative";
+
+      const tip = document.createElement("div");
+      Object.assign(tip.style, {
+        position: "absolute", pointerEvents: "none", zIndex: "10",
+        background: surfaceBg, border: `1px solid ${borderColor}`,
+        borderRadius: "8px", padding: "10px 12px",
+        boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
+        fontSize: "11px", minWidth: "140px",
+        opacity: "0", transform: "translate(-50%, 0) scale(0.96)",
+        transition: "transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease-out",
+        willChange: "transform, opacity",
+      });
+      section.appendChild(tip);
+
+      const snap = document.createElement("div");
+      Object.assign(snap.style, {
+        position: "absolute", width: "1px", pointerEvents: "none", zIndex: "5",
+        background: hexToRgba(accentColor, 0.2), opacity: "0",
+        transition: "opacity 0.1s ease-out",
+      });
+      section.appendChild(snap);
+
+      const oL = canvas.offsetLeft;
+      const oT = canvas.offsetTop;
+      let prevIdx = -1;
+
+      canvas.addEventListener("mousemove", (e: MouseEvent) => {
+        const mx = e.clientX - canvas.getBoundingClientRect().left;
+        if (mx < PAD_LEFT || mx > PAD_LEFT + chartW) { hide(); return; }
+
+        let ci = -1, best = Infinity;
+        for (let i = 0; i < barCount; i++) {
+          const d = Math.abs(PAD_LEFT + gap + i * (barWidth + gap) + barWidth / 2 - mx);
+          if (d < best) { best = d; ci = i; }
+        }
+        if (ci < 0 || best > barWidth + gap) { hide(); return; }
+
+        const bx = oL + PAD_LEFT + gap + ci * (barWidth + gap) + barWidth / 2;
+
+        // Snap line
+        snap.style.left = `${bx}px`;
+        snap.style.top = `${oT + PAD_TOP}px`;
+        snap.style.height = `${chartH}px`;
+        snap.style.opacity = "1";
+
+        // Rebuild content only when bar changes
+        if (ci !== prevIdx) {
+          prevIdx = ci;
+          const row = rows[ci];
+          let h = `<div style="font-weight:600;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid ${borderColor};color:${textPrimary};text-align:center">${labels[ci]}</div>`;
+          h += mkRow(accentColor, "Spend", formatValue(num(row.spend), "currency", sym));
+          for (const l of lineData) h += mkRow(l.color, l.label, formatCompactCount(l.values[ci]));
+          tip.innerHTML = h;
+        }
+
+        tip.style.left = `${bx}px`;
+        tip.style.top = `${oT + PAD_TOP + 8}px`;
+        if (tip.style.opacity !== "1") {
+          void tip.offsetHeight; // reflow to trigger transition
+          tip.style.opacity = "1";
+          tip.style.transform = "translate(-50%, 0) scale(1)";
+        }
+      });
+
+      canvas.addEventListener("mouseleave", hide);
+
+      function hide() {
+        if (prevIdx === -1) return;
+        prevIdx = -1;
+        tip.style.opacity = "0";
+        tip.style.transform = "translate(-50%, 0) scale(0.96)";
+        snap.style.opacity = "0";
+      }
+
+      function mkRow(c: string, lbl: string, val: string): string {
+        return `<div style="display:flex;justify-content:space-between;align-items:center;margin:3px 0;gap:16px"><span style="display:flex;align-items:center;gap:5px;color:${textSecondary}"><span style="width:6px;height:6px;border-radius:50%;background:${c};flex-shrink:0"></span>${lbl}</span><span style="font-variant-numeric:tabular-nums;font-weight:500;color:${textPrimary}">${val}</span></div>`;
       }
     }
   }
