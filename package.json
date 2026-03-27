@@ -1,6 +1,6 @@
 {
 	"name": "marketing-monitor",
-	"version": "0.2.9",
+	"version": "0.2.10",
 	"type": "module",
 	"description": "Marketing Monitor: Native desktop GUI for metacli",
 	"license": "MIT",
@@ -10,7 +10,9 @@
 		"build": "electrobun build",
 		"build:canary": "electrobun build --env=canary",
 		"build:release": "electrobun build --env=stable",
-		"typecheck": "bunx tsc --noEmit"
+		"typecheck": "bunx tsc --noEmit",
+		"lint": "oxlint",
+		"lint:fix": "oxlint --fix"
 	},
 	"dependencies": {
 		"@ai-sdk/openai": "^3.0.41",
@@ -21,6 +23,7 @@
 	},
 	"devDependencies": {
 		"@types/bun": "latest",
+		"oxlint": "^1.57.0",
 		"typescript": "^5.7.2"
 	}
 }

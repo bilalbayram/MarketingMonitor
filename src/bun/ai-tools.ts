@@ -122,7 +122,7 @@ export async function runToolRequest(
 
 /** Extract the standard tool result shape returned to the AI model. */
 function toolResult(result: AIToolExecutionResult) {
-  return toolResult(result);
+  return { summary: result.summary, payload: result.payload, errorMessage: result.errorMessage };
 }
 
 // ── Classification lookup ────────────────────────────────

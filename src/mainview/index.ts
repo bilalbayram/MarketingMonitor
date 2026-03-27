@@ -362,7 +362,7 @@ async function persistSelectedAdAccount(
   await saveSettingsLocally({
     ...appSettings,
     last_ad_account_by_profile: {
-      ...(appSettings.last_ad_account_by_profile ?? {}),
+      ...appSettings.last_ad_account_by_profile,
       [profileName]: accountId,
     },
   });
